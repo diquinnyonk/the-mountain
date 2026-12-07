@@ -88,7 +88,10 @@ export class Game {
     this.camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.4, 120000);
     this.scene.fog = this.sky.fog;
     this.scene.add(this.sky.group, this.snow.points);
-    if (pickQuality(touch) === 'high') this.post = new PostFX(this.renderer, this.scene, this.camera);
+    if (pickQuality(touch) === 'high') {
+      this.post = new PostFX(this.renderer, this.scene, this.camera);
+      this.sky.attachEnvironment(this.renderer, this.scene);
+    }
     this.input = new Input(canvas);
     this.touch = touch ? new TouchControls(this.input, canvas) : null;
     this.debug = new DebugPanel(this.debugActions());

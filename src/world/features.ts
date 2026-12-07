@@ -71,11 +71,41 @@ export class Features {
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    // u across the trail (0..1), v along it in metres: for the soft edges and the boot prints.
+    const uv = new Float32Array((n + 1) * 2 * 2);
+    for (let k = 0; k <= n; k++) {
+      uv[k * 4] = 0; uv[k * 4 + 1] = k * step;
+      uv[k * 4 + 2] = 1; uv[k * 4 + 3] = k * step;
+    }
+    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     geo.setIndex(new THREE.Uint32BufferAttribute(idx, 1));
     geo.computeVertexNormals();
+    // Trodden snow: a little greyer and smoother than the fresh snow around it, fading out
+    // at the edges (no hard ribbon), with the dimples of boot prints down the middle.
     const mat = new THREE.MeshStandardMaterial({
-      color: 0xc9cdd4, roughness: 1, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4, side: THREE.DoubleSide,
+      color: 0xd9dee6, roughness: 0.8, transparent: true, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4, side: THREE.DoubleSide,
     });
+    mat.onBeforeCompile = (sh) => {
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec2 vTrail;')
+        .replace('#include <uv_vertex>', '#include <uv_vertex>\nvTrail = uv;');
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', `#include <common>
+varying vec2 vTrail;
+float trailHash(float n) { return fract(sin(n) * 43758.5453); }`)
+        .replace('#include <color_fragment>', `#include <color_fragment>
+float across = abs(vTrail.x - 0.5) * 2.0;
+float edge = 1.0 - smoothstep(0.35, 1.0, across);
+// Boot prints, left and right, about 0.7 m apart, each a soft oval.
+float k = floor(vTrail.y / 0.35);
+float side = mod(k, 2.0) < 1.0 ? -0.22 : 0.22;
+vec2 d = vec2((vTrail.x - 0.5 - side + (trailHash(k) - 0.5) * 0.08) / 0.11, (fract(vTrail.y / 0.35) - 0.5) / 0.38);
+float print = (1.0 - smoothstep(0.6, 1.0, length(d))) * step(0.15, trailHash(k + 11.0));
+diffuseColor.rgb *= 1.0 - print * 0.1;
+diffuseColor.a *= edge * (0.55 + 0.3 * print);`);
+    };
+    mat.customProgramCacheKey = () => 'trail';
     const mesh = new THREE.Mesh(geo, mat);
     mesh.receiveShadow = true;
     this.group.add(mesh);

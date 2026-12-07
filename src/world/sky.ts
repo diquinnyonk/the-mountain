@@ -4,6 +4,7 @@ import { sunPosition, EVEREST } from './sun';
 import { clamp, lerp, smoothstep } from '../core/mathx';
 import type { WeatherSample } from '../weather/model';
 import { terrainSunUniforms } from '../render/terrainSun';
+import { SkyEnvironment } from '../render/skyEnv';
 
 /** Sky dome, sun/moon lighting, stars, cloud cover and fog, all driven by time and weather. */
 export class SkySystem {
@@ -21,6 +22,11 @@ export class SkySystem {
   alpenglow = 0;
   /** 0 = night, 1 = full day. */
   daylight = 1;
+  private env: SkyEnvironment | null = null;
+  private envScene: THREE.Scene | null = null;
+  private groundRad = new THREE.Color();
+  /** How much of the hemisphere light's sky fill the environment map takes over (tuned by eye). */
+  static readonly ENV_TAKEOVER = 0.75;
 
   constructor() {
     this.sky.scale.setScalar(80000);
@@ -65,6 +71,14 @@ export class SkySystem {
     this.group.add(this.sun, this.sun.target, this.hemi);
   }
 
+  /** Light the scene from the sky itself (image-based lighting). High quality only. */
+  attachEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Scene) {
+    this.env = new SkyEnvironment(renderer, this.sky.material, this.overcast.material as THREE.Material);
+    this.envScene = scene;
+    // The sky dome's radiance comes out hot next to the lights tuned for the hemisphere fill.
+    scene.environmentIntensity = 0.7;
+  }
+
   update(utcMs: number, focus: THREE.Vector3, camera: THREE.Camera, w: WeatherSample, dt: number) {
     const { elevation, azimuth } = sunPosition(utcMs, EVEREST.lat, EVEREST.lon);
     this.sunElevation = elevation;
@@ -100,6 +114,15 @@ export class SkySystem {
     this.hemi.color.setHSL(0.6, 0.4 * (1 - storm), lerp(0.25, 0.8, day));
     this.hemi.color.lerp(DAWN_SKY, glow * 0.8);
     this.hemi.intensity *= 1 - 0.45 * glow;
+    if (this.env && this.envScene) {
+      // Sunlit snow all around glows back up: Lambertian radiance albedo / pi * irradiance.
+      const sunUp = Math.max(0, dir.y) * (elevation > -4 ? 1 : 0.02);
+      this.groundRad.copy(this.sun.color).multiplyScalar(this.sun.intensity * sunUp)
+        .add(new THREE.Color().copy(this.hemi.color).multiplyScalar(this.hemi.intensity))
+        .multiplyScalar(0.8 / Math.PI);
+      this.env.update(this.sunDir, (this.overcast.material as THREE.MeshBasicMaterial).opacity, this.groundRad, this.envScene);
+      this.hemi.intensity *= 1 - SkySystem.ENV_TAKEOVER;
+    }
 
     (this.stars.material as THREE.PointsMaterial).opacity = (1 - smoothstep(-12, -2, elevation)) * (1 - cloud);
     const oc = this.overcast.material as THREE.MeshBasicMaterial;

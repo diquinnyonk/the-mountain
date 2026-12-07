@@ -87,10 +87,22 @@ float detailFoot;
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
 #ifndef DETAIL_LOW
 {
-  // Ice crystals glinting as you move.
-  highp vec3 cell = floor(vDetailPos * 12.0);
-  float glint = step(0.993, dHash(cell + floor(cameraPosition * 1.5))) * BAND(0.1);
-  totalEmissiveRadiance += vec3(glint * detailSnow * detailFade * 0.9);
+  // Ice crystals: each 5 cm cell may hold one tiny facet with its own orientation. It flashes
+  // only when it mirrors the sun into the eye, so the sparkle moves as you (or the sun) move.
+  highp vec3 cp = vDetailPos * 20.0;
+  highp vec3 cell = floor(cp);
+  float has = step(0.9, dHash(cell));
+  if (has > 0.0 && uTsSunDir.y > 0.0) {
+    vec3 facet = normalize(vec3(dHash(cell + 7.1) - 0.5, 1.2, dHash(cell + 3.3) - 0.5));
+    vec3 v = normalize(cameraPosition - vDetailPos);
+    float mirror = dot(reflect(-v, facet), normalize(uTsSunDir));
+    vec3 centre = vec3(dHash(cell + 1.7), dHash(cell + 5.9), dHash(cell + 9.2)) * 0.6 + 0.2;
+    float dot2 = 1.0 - smoothstep(0.0, 0.16, length(fract(cp) - centre));
+    float glint = smoothstep(0.996, 0.9995, mirror) * dot2 * BAND(0.05);
+    // Only crystals in sunlight flash (the shadow march runs just for the few candidates).
+    if (glint > 0.0) glint *= terrainSunShadow(vDetailPos);
+    totalEmissiveRadiance += vec3(glint * detailSnow * detailFade * 6.0);
+  }
 }
 #endif`);
   };
