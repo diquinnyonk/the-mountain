@@ -35,6 +35,24 @@ void main() {
 };
 
 /**
+ * Clamp the HDR frame to finite, non-negative values. A single NaN or Inf (a half-float
+ * overflow in the sky near the sun, a degenerate normal) is harmless on its own but the
+ * bloom blur smears it into black blocks across the screen.
+ */
+const SanitizeShader = {
+  uniforms: { tDiffuse: { value: null } },
+  vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `
+uniform sampler2D tDiffuse; varying vec2 vUv;
+void main() {
+  vec4 c = texture2D(tDiffuse, vUv);
+  // NaN fails every comparison, so this maps it to 0.
+  c.rgb = vec3(c.r >= 0.0 ? min(c.r, 4096.0) : 0.0, c.g >= 0.0 ? min(c.g, 4096.0) : 0.0, c.b >= 0.0 ? min(c.b, 4096.0) : 0.0);
+  gl_FragColor = c;
+}`,
+};
+
+/**
  * The high-quality frame: an HDR, multisampled scene render, ground-truth ambient occlusion
  * (contact shading under boots, tents, boulders and in crevasses), bloom on what is truly
  * bright (the sun, glinting ice, the headlamp), tone mapping, then a light grade.
@@ -51,6 +69,7 @@ export class PostFX {
     const target = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: 4 });
     this.composer = new EffectComposer(renderer, target);
     this.composer.addPass(new RenderPass(scene, camera));
+    this.composer.addPass(new ShaderPass(SanitizeShader));
     this.gtao = new GTAOPass(scene, camera, size.x, size.y);
     this.gtao.updateGtaoMaterial({
       radius: 1.6, distanceExponent: 1.6, thickness: 2, scale: 1.1, samples: 12, distanceFallOff: 1, screenSpaceRadius: false,
@@ -62,6 +81,14 @@ export class PostFX {
     this.composer.addPass(new OutputPass());
     this.grade = new ShaderPass(GradeShader);
     this.composer.addPass(this.grade);
+  }
+
+  /**
+   * Contact shadows only matter with geometry near the camera: on the title fly-around
+   * everything is kilometres away, so skip the cost.
+   */
+  set ambientOcclusion(on: boolean) {
+    this.gtao.enabled = on;
   }
 
   setSize(w: number, h: number) {

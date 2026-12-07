@@ -509,7 +509,10 @@ export class Game {
       }
     }
     this.debug.update();
-    if (this.post) this.post.render(dt);
+    if (this.post) {
+      this.post.ambientOcclusion = !!exp;
+      this.post.render(dt);
+    }
     else this.renderer.render(this.scene, this.camera);
     input.endFrame();
   };
