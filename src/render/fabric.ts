@@ -1,0 +1,70 @@
+import * as THREE from 'three';
+
+export type FabricKind = 'down' | 'ripstop' | 'cordura';
+
+/**
+ * Cloth for the climbers and tents. A physical material with sheen (the soft rim glow of
+ * nylon), and a surface pattern bumped in the shader from the mesh's own (pre-skinning)
+ * coordinates, so it rides with the body: down suits are quilted in horizontal baffles that
+ * puff between stitched seams; tent flies are rip-stop with a square weave and panel seams;
+ * packs are coarse cordura. Detail fades out with distance instead of shimmering.
+ */
+export function fabricMaterial(color: THREE.ColorRepresentation, kind: FabricKind, opts: THREE.MeshPhysicalMaterialParameters = {}) {
+  const m = new THREE.MeshPhysicalMaterial({
+    color,
+    roughness: kind === 'down' ? 0.48 : kind === 'ripstop' ? 0.55 : 0.8,
+    metalness: 0,
+    sheen: kind === 'cordura' ? 0.3 : 0.8,
+    sheenRoughness: kind === 'down' ? 0.35 : 0.5,
+    sheenColor: new THREE.Color(color).lerp(new THREE.Color(1, 1, 1), 0.55),
+    ...opts,
+  });
+  m.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vFabric;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFabric = position;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>
+varying vec3 vFabric;
+float fabricH;`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+{
+  vec3 p = vFabric;
+  float foot = max(length(dFdx(p)), length(dFdy(p)));
+  fabricH = 0.0;
+#if ${kind === 'down' ? 1 : 0}
+  // Baffles about 7 cm apart, a little wavy, round between sharp stitched seams.
+  float b = (p.y + sin(p.x * 9.0 + p.z * 7.0) * 0.006) / 0.07;
+  float puff = sin(fract(b) * 3.14159);
+  float fade = 1.0 - smoothstep(0.012, 0.03, foot);
+  fabricH = sqrt(max(puff, 0.0)) * 0.006 * fade;
+  diffuseColor.rgb *= mix(1.0, 0.72 + 0.28 * smoothstep(0.0, 0.35, puff), fade);
+#elif ${kind === 'ripstop' ? 1 : 0}
+  // Square rip-stop grid every 6 mm (fades early) and taped panel seams every ~45 cm.
+  vec2 g = abs(fract(p.xz / 0.006 + p.y / 0.006) - 0.5);
+  float grid = (1.0 - smoothstep(0.0015, 0.004, foot)) * step(0.42, max(g.x, g.y));
+  float seam = (1.0 - smoothstep(0.02, 0.06, foot)) * (1.0 - smoothstep(0.0, 0.012, abs(fract(atan(p.z, p.x) / 0.7854) - 0.5) * 0.7854 * length(p.xz)));
+  fabricH = grid * 0.0004 + seam * 0.003;
+  diffuseColor.rgb *= 1.0 - 0.06 * grid - 0.12 * seam;
+#else
+  // Cordura: coarse basket weave.
+  vec3 w = sin(p * 900.0);
+  float fade = 1.0 - smoothstep(0.001, 0.003, foot);
+  fabricH = (w.x * w.y + w.y * w.z) * 0.0003 * fade;
+  diffuseColor.rgb *= 1.0 + (w.x * w.z) * 0.05 * fade;
+#endif
+}`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+{
+  vec3 sx = dFdx(-vViewPosition);
+  vec3 sy = dFdy(-vViewPosition);
+  vec3 r1 = cross(sy, normal);
+  vec3 r2 = cross(normal, sx);
+  float det = dot(sx, r1);
+  vec3 grad = sign(det) * (dFdx(fabricH) * r1 + dFdy(fabricH) * r2);
+  normal = normalize(abs(det) * normal - grad);
+}`);
+  };
+  m.customProgramCacheKey = () => 'fabric-' + kind;
+  return m;
+}

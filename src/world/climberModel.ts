@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { fabricMaterial, type FabricKind } from '../render/fabric';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
@@ -279,7 +280,12 @@ export class ClimberModel {
       this.materials.push(m);
       return m;
     };
-    const suit = mat(look.suit, 0.5);
+    const fab = (color: number, kind: FabricKind) => {
+      const m = fabricMaterial(color, kind);
+      this.materials.push(m);
+      return m;
+    };
+    const suit = fab(look.suit, 'down');
     const black = mat(0x1c1d21, 0.8);
     const sole = mat(0x2a2b2f, 0.9);
     const bootYellow = mat(0xf2b705, 0.45);
@@ -288,7 +294,7 @@ export class ClimberModel {
     const skin = mat(0x7d5540, 0.8);
     const lens = mat(0x2a3d55, 0.08, 0.4);
     const helmet = mat(look.helmet, 0.35);
-    const packM = mat(look.pack, 0.75);
+    const packM = fab(look.pack, 'cordura');
     const orange = mat(0xe8711e, 0.4, 0.2);
     const harness = mat(0x2b4a7a, 0.7);
     this.lampMat = mat(0x333333, 0.3);
@@ -397,7 +403,7 @@ export class ClimberModel {
     const skeleton = new THREE.Skeleton(bones);
     const build = look.build ?? ((look.suit ^ (look.pack >> 3) ^ (look.helmet >> 7)) >>> 0) % 3;
     const geo = suitFor([0.94, 1, 1.07][build] ?? 1);
-    const suitSkin = mat(look.suit, 0.5);
+    const suitSkin = fab(look.suit, 'down');
     suitSkin.vertexColors = true;
     for (const [g, m] of [[geo.suit, suitSkin], [geo.gaiters, bootYellow]] as const) {
       const mesh = new THREE.SkinnedMesh(g, m);

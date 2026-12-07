@@ -4,6 +4,7 @@ import type { RouteLayout } from './sections';
 import { Rng } from '../core/rng';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { tentParts } from './tent';
+import { fabricMaterial } from '../render/fabric';
 
 const PRAYER_COLOURS = [0x2a5bd7, 0xf2f2f2, 0xd62828, 0x2a9d47, 0xf4c20d];
 const TENT_COLOURS = [0xf4b400, 0xff7a1a, 0xd93025, 0x1a73e8, 0x34a853, 0xffd54f];
@@ -158,25 +159,41 @@ diffuseColor.a *= edge * (0.55 + 0.3 * print);`);
     const segs = Math.max(4, Math.round(length / 3));
     const nx = -dirZ, nz = dirX; // across the slot
     const pos: number[] = [];
+    const col: number[] = [];
     const idx: number[] = [];
+    // Looking into a crevasse: the walls just below the lip glow pale blue where light gets
+    // through the ice, deepening to near black down the middle of the slot.
+    const lip = new THREE.Color(0x7fb2d6), wall = new THREE.Color(0x2b5f8f), deep = new THREE.Color(0x040b16);
+    const across = [-1, -0.82, -0.45, 0, 0.45, 0.82, 1];
+    const shade = [lip, wall, deep, deep, deep, wall, lip];
+    const W = across.length;
     for (let k = 0; k <= segs; k++) {
       const u = (k / segs - 0.5) * length;
       const taper = Math.sin((k / segs) * Math.PI) ** 0.5;
-      for (const side of [-1, 1]) {
-        const w = (width / 2) * taper * side;
+      // Ragged edges.
+      const rag = 1 + 0.18 * Math.sin(k * 2.3 + cx) * Math.sin(k * 0.7 + cz);
+      for (let a = 0; a < W; a++) {
+        const w = (width / 2) * taper * across[a] * rag;
         const x = cx + dirX * u + nx * w, z = cz + dirZ * u + nz * w;
         pos.push(x, this.ground(x, z) + 0.1, z);
+        // Narrow ends are shallow: less depth to go dark.
+        const c = shade[a].clone().lerp(wall, 1 - taper);
+        col.push(c.r, c.g, c.b);
       }
       if (k < segs) {
-        const a = k * 2;
-        idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+        for (let a = 0; a < W - 1; a++) {
+          const i0 = k * W + a, i1 = i0 + 1, j0 = i0 + W, j1 = j0 + 1;
+          idx.push(i0, j0, i1, i1, j0, j1);
+        }
       }
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
     geo.setIndex(idx);
-    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
-      color: 0x0b1a2e, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -6,
+    geo.computeVertexNormals();
+    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+      vertexColors: true, roughness: 0.6, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -6,
     }));
     this.group.add(mesh);
   }
@@ -353,7 +370,7 @@ diffuseColor.a *= edge * (0.55 + 0.3 * print);`);
       this.group.add(mesh);
       return mesh;
     };
-    inst(parts.fly, new THREE.MeshStandardMaterial({ roughness: 0.55, side: THREE.DoubleSide }), (i) => placements[i].c);
+    inst(parts.fly, fabricMaterial(0xffffff, 'ripstop', { side: THREE.DoubleSide }), (i) => placements[i].c);
     inst(parts.poles, new THREE.MeshStandardMaterial({ color: 0x3a3d42, roughness: 0.4, metalness: 0.6 }));
     inst(parts.door, new THREE.MeshStandardMaterial({ color: 0x23262b, roughness: 0.8, side: THREE.DoubleSide }));
     inst(parts.drift, new THREE.MeshStandardMaterial({ color: 0xe8edf3, roughness: 0.95 }));
