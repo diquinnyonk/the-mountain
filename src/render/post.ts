@@ -9,6 +9,12 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 export type GfxQuality = 'low' | 'high';
 
 /** `?gfx=low|high` overrides; otherwise phones and tablets get low. */
+/** Whether the URL forces a quality (then adaptive quality stays out of the way). */
+export function qualityForced(): boolean {
+  const q = new URLSearchParams(location.search).get('gfx');
+  return q === 'low' || q === 'high';
+}
+
 export function pickQuality(touch: boolean): GfxQuality {
   const q = new URLSearchParams(location.search).get('gfx');
   if (q === 'low' || q === 'high') return q;
@@ -100,5 +106,44 @@ export class PostFX {
     this.time += dt;
     this.grade.uniforms.uTime.value = this.time;
     this.composer.render(dt);
+  }
+}
+
+/**
+ * Watches the frame time and steps the high-quality frame down when the machine can't keep
+ * up: first ambient occlusion goes, then the whole post chain (render straight to screen).
+ * The level reached is remembered for next time. An explicit ?gfx= turns this off.
+ */
+export class AdaptiveQuality {
+  /** 0 = everything, 1 = no ambient occlusion, 2 = no post-processing. */
+  level = 0;
+  private avg = 1 / 60;
+  private slowFor = 0;
+  private warmup = 6;
+  private static readonly KEY = 'the-mountain:gfx-level';
+
+  constructor(readonly enabled: boolean) {
+    if (!enabled) return;
+    try {
+      this.level = Math.min(2, Math.max(0, Number(localStorage.getItem(AdaptiveQuality.KEY)) || 0));
+    } catch { /* storage unavailable */ }
+  }
+
+  /** Feed the real (unclamped) frame time in seconds; returns true when the level changed. */
+  sample(realDt: number): boolean {
+    if (!this.enabled || this.level >= 2) return false;
+    // Ignore stalls (tab switches, loading) and the first seconds while shaders compile.
+    if (realDt > 0.25) return false;
+    if (this.warmup > 0) { this.warmup -= realDt; return false; }
+    this.avg += (realDt - this.avg) * 0.05;
+    this.slowFor = this.avg > 1 / 32 ? this.slowFor + realDt : Math.max(0, this.slowFor - realDt);
+    if (this.slowFor < 4) return false;
+    this.level++;
+    this.slowFor = 0;
+    this.warmup = 3;
+    this.avg = 1 / 60;
+    try { localStorage.setItem(AdaptiveQuality.KEY, String(this.level)); } catch { /* storage unavailable */ }
+    console.info(`Graphics: frames slow, stepping down to level ${this.level} (${this.level === 1 ? 'no ambient occlusion' : 'no post-processing'})`);
+    return true;
   }
 }

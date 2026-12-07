@@ -8,7 +8,7 @@ import { MeshWorkerPool } from './wasm/meshPool';
 // Inlined into the main bundle, so the single-file artifact has its workers too.
 import MeshWorker from './wasm/meshWorker?worker&inline';
 import { initTerrainSun, terrainSunUniforms } from './render/terrainSun';
-import { PostFX, pickQuality } from './render/post';
+import { PostFX, pickQuality, qualityForced, AdaptiveQuality } from './render/post';
 import { Features } from './world/features';
 import { SkySystem } from './world/sky';
 import { SnowParticles } from './world/particles';
@@ -76,6 +76,7 @@ export class Game {
   readonly touch: TouchControls | null;
   /** Post-processing on high quality; null renders straight to the screen. */
   private post: PostFX | null = null;
+  private adaptive: AdaptiveQuality = new AdaptiveQuality(false);
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -95,6 +96,8 @@ export class Game {
     if (pickQuality(touch) === 'high') {
       this.post = new PostFX(this.renderer, this.scene, this.camera);
       this.sky.attachEnvironment(this.renderer, this.scene);
+      this.adaptive = new AdaptiveQuality(!qualityForced());
+      if (this.adaptive.level >= 2) this.post = null;
     }
     this.input = new Input(canvas);
     this.touch = touch ? new TouchControls(this.input, canvas) : null;
@@ -406,7 +409,8 @@ export class Game {
 
   private loop = (t: number) => {
     requestAnimationFrame(this.loop);
-    const dt = Math.min(0.1, (t - this.last) / 1000);
+    const realDt = (t - this.last) / 1000;
+    const dt = Math.min(0.1, realDt);
     this.last = t;
     this.realTime += dt;
     const input = this.input;
@@ -522,8 +526,9 @@ export class Game {
       }
     }
     this.debug.update();
+    if (this.adaptive.sample(realDt) && this.adaptive.level >= 2) this.post = null;
     if (this.post) {
-      this.post.ambientOcclusion = !!exp;
+      this.post.ambientOcclusion = !!exp && this.adaptive.level < 1;
       this.post.render(dt);
     }
     else this.renderer.render(this.scene, this.camera);
