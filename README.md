@@ -42,7 +42,7 @@ Layout:
 | Path | What |
 | --- | --- |
 | `tools/bake-terrain.ts` | Downloads Terrarium elevation tiles, fills voids, calibrates to surveyed heights, computes the route, writes `public/terrain/` |
-| `wasm/terrain.c`, `src/wasm/` | The terrain mesher's inner loop in WebAssembly (C, no libc): DEM sampling, detail, normals, colour, relief shading. The compiled module is embedded in `src/wasm/terrainKernel.wasm.ts`; `tests/wasm.test.ts` holds it to the TypeScript mesher |
+| `wasm/terrain.c`, `src/wasm/` | The terrain mesher's inner loop in WebAssembly (C, no libc): DEM sampling, detail, normals, colour, relief shading. The compiled module is embedded in `src/wasm/terrainKernel.wasm.ts` and runs in a pool of Web Workers (`meshWorker.ts`, `meshPool.ts`) so new terrain never stalls a frame; `tests/wasm.test.ts` holds it to the TypeScript mesher |
 | `src/render/` | Mountain-scale sun shadows (heightfield ray march) and the post-processing chain |
 | `src/world/` | Heightmap sampling, chunked LOD terrain, route and sections, camps/ropes/ladders/seracs, sky and sun, snow, hazards, climber model |
 | `src/weather/` | Open-Meteo client with fallbacks, multi-level timeline, climatology, storms and bad luck |

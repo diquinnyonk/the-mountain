@@ -8,7 +8,8 @@ const root = process.cwd();
 const dist = join(root, 'dist');
 const out = process.argv[2] ?? join(dist, 'artifact.html');
 const assets = readdirSync(join(dist, 'assets'));
-const js = readFileSync(join(dist, 'assets', assets.find((f) => f.endsWith('.js'))!), 'utf8');
+// The entry bundle (the mesh worker is inlined into it; Vite may also emit it as its own file).
+const js = readFileSync(join(dist, 'assets', assets.find((f) => f.startsWith('index-') && f.endsWith('.js'))!), 'utf8');
 const css = readFileSync(join(dist, 'assets', assets.find((f) => f.endsWith('.css'))!), 'utf8');
 const html = readFileSync(join(root, 'index.html'), 'utf8');
 const body = html.slice(html.indexOf('<body>') + 6, html.indexOf('<script type="module"'));

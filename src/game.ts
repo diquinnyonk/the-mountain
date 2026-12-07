@@ -3,7 +3,10 @@ import { loadTerrain, type Terrain } from './world/heightmap';
 import { Route } from './world/route';
 import { buildLayout, sectionAt, type RouteLayout } from './world/sections';
 import { TerrainMesh, colorNoise } from './world/terrainMesh';
-import { TerrainKernel } from './wasm/terrainKernel';
+import { TerrainKernel, kernelData } from './wasm/terrainKernel';
+import { MeshWorkerPool } from './wasm/meshPool';
+// Inlined into the main bundle, so the single-file artifact has its workers too.
+import MeshWorker from './wasm/meshWorker?worker&inline';
 import { initTerrainSun, terrainSunUniforms } from './render/terrainSun';
 import { PostFX, pickQuality } from './render/post';
 import { Features } from './world/features';
@@ -128,6 +131,14 @@ export class Game {
       return undefined;
     });
     this.terrainMesh = new TerrainMesh(this.terrain, this.touch ? 0.6 : 1, kernel);
+    if (kernel && typeof Worker !== 'undefined') {
+      try {
+        const workers = Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 2) - 1));
+        this.terrainMesh.pool = new MeshWorkerPool(() => new MeshWorker(), kernelData(this.terrain, colorNoise), workers);
+      } catch (e) {
+        console.warn('terrain mesh workers unavailable, meshing on the main thread', e);
+      }
+    }
     this.scene.add(this.terrainMesh.group);
     this.scene.add(buildRidgeMesh(this.terrain, this.route, this.layout, this.terrainMesh.material));
     this.features = new Features(this.route, this.layout);
@@ -554,7 +565,7 @@ export class Game {
         return `s=${p.s.toFixed(0)} / ${this.route.length.toFixed(0)} lat=${p.hit.lateral.toFixed(1)} mode=${p.mode} ` +
           `acclim=${ph.acclimAlt.toFixed(0)} eff=${ph.effAltitude.toFixed(0)} ams=${ph.ams.toFixed(2)} hape=${ph.hape.toFixed(2)} hace=${ph.hace.toFixed(2)} ` +
           `ropes=${exp.world.ropeFixedTo.toFixed(0)} snow=${exp.hazards.snowLoad.toFixed(1)}cm god=${exp.god} ` +
-          `chunks wasm=${this.terrainMesh.stats.wasm} ts=${this.terrainMesh.stats.js}`;
+          `chunks worker=${this.terrainMesh.stats.worker} wasm=${this.terrainMesh.stats.wasm} ts=${this.terrainMesh.stats.js}`;
       },
     };
   }

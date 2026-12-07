@@ -12,6 +12,22 @@ interface Exports {
   buildGrid(x0: number, z0: number, d: number, n: number, detailed: number, pos: number, nor: number, col: number, heights: number): number;
 }
 
+/** Everything the kernel needs, as plain transferable data (so a worker can build one). */
+export interface KernelData {
+  dem: Uint16Array;
+  width: number;
+  height: number;
+  mpp: number;
+  routeDist: Float32Array;
+  detail: { perm: Uint8Array; gx: Float32Array; gy: Float32Array };
+  color: { perm: Uint8Array; gx: Float32Array; gy: Float32Array };
+}
+
+export function kernelData(terrain: Terrain, colorNoise: Noise2): KernelData {
+  const { dem, routeDist, detailNoise } = terrain.kernelInputs();
+  return { dem, width: terrain.width, height: terrain.height, mpp: terrain.mpp, routeDist, detail: detailNoise.tables(), color: colorNoise.tables() };
+}
+
 export interface ChunkGrid {
   pos: Float32Array;
   nor: Float32Array;
@@ -39,25 +55,28 @@ export class TerrainKernel {
 
   static async create(terrain: Terrain, colorNoise: Noise2): Promise<TerrainKernel> {
     const { instance } = await WebAssembly.instantiate(decode(TERRAIN_WASM_BASE64), {});
-    return TerrainKernel.setup(instance.exports as unknown as Exports, terrain, colorNoise);
+    return TerrainKernel.setup(instance.exports as unknown as Exports, kernelData(terrain, colorNoise));
   }
 
   /** Synchronous variant for tests and workers (main-thread browsers cap sync compiles). */
   static createSync(terrain: Terrain, colorNoise: Noise2): TerrainKernel {
-    const instance = new WebAssembly.Instance(new WebAssembly.Module(decode(TERRAIN_WASM_BASE64)), {});
-    return TerrainKernel.setup(instance.exports as unknown as Exports, terrain, colorNoise);
+    return TerrainKernel.fromData(kernelData(terrain, colorNoise));
   }
 
-  private static setup(x: Exports, terrain: Terrain, colorNoise: Noise2): TerrainKernel {
+  static fromData(data: KernelData): TerrainKernel {
+    const instance = new WebAssembly.Instance(new WebAssembly.Module(decode(TERRAIN_WASM_BASE64)), {});
+    return TerrainKernel.setup(instance.exports as unknown as Exports, data);
+  }
+
+  private static setup(x: Exports, data: KernelData): TerrainKernel {
     const copy = <T extends Uint8Array | Uint16Array | Float32Array>(src: T): number => {
       const ptr = x.alloc(src.byteLength);
       if (!ptr) throw new Error('terrain kernel: out of memory');
       new Uint8Array(x.memory.buffer, ptr, src.byteLength).set(new Uint8Array(src.buffer, src.byteOffset, src.byteLength));
       return ptr;
     };
-    const { dem, routeDist, detailNoise } = terrain.kernelInputs();
-    const d = detailNoise.tables(), c = colorNoise.tables();
-    x.init(copy(dem), terrain.width, terrain.height, terrain.mpp, copy(routeDist),
+    const { dem, routeDist, detail: d, color: c } = data;
+    x.init(copy(dem), data.width, data.height, data.mpp, copy(routeDist),
       copy(d.perm), copy(d.gx), copy(d.gy), copy(c.perm), copy(c.gx), copy(c.gy));
     return new TerrainKernel(x);
   }

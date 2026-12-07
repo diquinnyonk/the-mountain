@@ -3,7 +3,8 @@ import type { Terrain } from './heightmap';
 import { Noise2 } from './noise';
 import { smoothstep, clamp } from '../core/mathx';
 import { addTerrainDetail } from './terrainDetail';
-import type { TerrainKernel } from '../wasm/terrainKernel';
+import type { TerrainKernel, ChunkGrid } from '../wasm/terrainKernel';
+import type { MeshWorkerPool } from '../wasm/meshPool';
 
 const CHUNK_PX = 64;
 /** LOD sample spacing in DEM pixels and the camera distance (m) below which it is used. */
@@ -22,6 +23,8 @@ interface Chunk {
   lod: number;
   mesh?: THREE.Mesh;
   pending?: number;
+  /** LOD being built off the main thread, if any. */
+  inflight?: number;
 }
 
 export const colorNoise = new Noise2(77);
@@ -63,7 +66,9 @@ export class TerrainMesh {
   private chunks: Chunk[] = [];
   private queue: Chunk[] = [];
   /** Chunks built by the WebAssembly kernel vs the TypeScript path (for the debug panel). */
-  readonly stats = { wasm: 0, js: 0 };
+  readonly stats = { wasm: 0, js: 0, worker: 0 };
+  /** Off-main-thread WebAssembly meshing (set by the game when workers are available). */
+  pool: MeshWorkerPool | null = null;
 
   constructor(private terrain: Terrain, private lodScale = 1, private kernel?: TerrainKernel) {
     this.material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0, side: THREE.DoubleSide, shadowSide: THREE.FrontSide });
@@ -88,7 +93,7 @@ export class TerrainMesh {
   update(camera: THREE.Vector3, budgetMs = 6) {
     for (const c of this.chunks) {
       const want = this.desiredLod(c, camera);
-      if (want !== c.lod && c.pending !== want) {
+      if (want !== c.lod && c.pending !== want && c.inflight !== want) {
         c.pending = want;
         if (!this.queue.includes(c)) this.queue.push(c);
       }
@@ -96,11 +101,37 @@ export class TerrainMesh {
     // Nearest first.
     this.queue.sort((a, b) => a.centre.distanceToSquared(camera) - b.centre.distanceToSquared(camera));
     const t0 = performance.now();
-    while (this.queue.length && performance.now() - t0 < budgetMs) {
+    const keep: Chunk[] = [];
+    while (this.queue.length) {
       const c = this.queue.shift()!;
-      if (c.pending !== undefined) this.setLod(c, c.pending);
+      const lod = c.pending;
+      if (lod === undefined) continue;
+      const pool = this.pool;
+      if (pool && this.chunkParams(c.ci, c.cj, LODS[lod].step).wasm) {
+        // Workers mesh it; the frame only pays for assembling the result.
+        if (!pool.hasCapacity()) { keep.push(c); continue; }
+        c.pending = undefined;
+        c.inflight = lod;
+        const p = this.chunkParams(c.ci, c.cj, LODS[lod].step);
+        pool.build(p.x0, p.z0, p.d, p.n, p.detailed).then((grid) => {
+          if (c.inflight !== lod) return;
+          c.inflight = undefined;
+          // Still wanted? (The camera may have moved on while it was built.)
+          if (c.pending !== undefined) return;
+          this.stats.worker++;
+          this.applyGeometry(c, lod, this.buildChunk(c.ci, c.cj, LODS[lod].step, grid));
+        }, () => {
+          c.inflight = undefined;
+          c.pending = lod;
+          this.queue.push(c);
+        });
+        continue;
+      }
+      if (performance.now() - t0 >= budgetMs) { keep.push(c); continue; }
       c.pending = undefined;
+      this.setLod(c, lod);
     }
+    this.queue = keep;
   }
 
   private desiredLod(c: Chunk, cam: THREE.Vector3): number {
@@ -112,7 +143,10 @@ export class TerrainMesh {
   }
 
   private setLod(c: Chunk, lod: number) {
-    const geo = this.buildChunk(c.ci, c.cj, LODS[lod].step);
+    this.applyGeometry(c, lod, this.buildChunk(c.ci, c.cj, LODS[lod].step));
+  }
+
+  private applyGeometry(c: Chunk, lod: number, geo: THREE.BufferGeometry) {
     if (c.mesh) {
       c.mesh.geometry.dispose();
       c.mesh.geometry = geo;
@@ -126,7 +160,8 @@ export class TerrainMesh {
     c.lod = lod;
   }
 
-  private buildChunk(ci: number, cj: number, step: number): THREE.BufferGeometry {
+  /** Where a chunk's grid lies, and whether the WebAssembly kernel can build it (not on the sculpted ridge). */
+  private chunkParams(ci: number, cj: number, step: number) {
     const t = this.terrain;
     const mpp = t.mpp;
     const n = Math.round(CHUNK_PX / step) + 1;
@@ -134,21 +169,28 @@ export class TerrainMesh {
     const z0 = cj * CHUNK_PX * mpp - t.halfH;
     const d = step * mpp;
     const detailed = step <= 1;
+    const e = Math.max(1.5, d * 0.5);
+    const span = (n - 1) * d;
+    const wasm = !t.touchesRidge(x0, z0, x0 + span, z0 + span, e + 2 * mpp);
+    return { n, x0, z0, d, detailed, e, wasm };
+  }
+
+  private buildChunk(ci: number, cj: number, step: number, prebuilt?: ChunkGrid): THREE.BufferGeometry {
+    const t = this.terrain;
+    const { n, x0, z0, d, detailed, wasm } = this.chunkParams(ci, cj, step);
     // Grid plus a one-vertex skirt ring hanging below the edges to hide LOD cracks.
     const total = n * n + 4 * n;
     const pos = new Float32Array(total * 3);
     const nor = new Float32Array(total * 3);
     const col = new Float32Array(total * 3);
-    const e = Math.max(1.5, d * 0.5);
-    const span = (n - 1) * d;
     let heights: Float32Array;
     let k: number;
-    if (this.kernel && !t.touchesRidge(x0, z0, x0 + span, z0 + span, e + 2 * mpp)) {
-      const g = this.kernel.buildGrid(x0, z0, d, n, detailed);
+    if (prebuilt || (this.kernel && wasm)) {
+      const g = prebuilt ?? this.kernel!.buildGrid(x0, z0, d, n, detailed);
       pos.set(g.pos); nor.set(g.nor); col.set(g.col);
       heights = g.heights;
       k = n * n;
-      this.stats.wasm++;
+      if (!prebuilt) this.stats.wasm++;
     } else {
       ({ heights, k } = this.buildGridJs(x0, z0, d, n, detailed, pos, nor, col));
       this.stats.js++;
