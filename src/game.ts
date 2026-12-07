@@ -4,6 +4,8 @@ import { Route } from './world/route';
 import { buildLayout, sectionAt, type RouteLayout } from './world/sections';
 import { TerrainMesh, colorNoise } from './world/terrainMesh';
 import { TerrainKernel } from './wasm/terrainKernel';
+import { initTerrainSun, terrainSunUniforms } from './render/terrainSun';
+import { PostFX, pickQuality } from './render/post';
 import { Features } from './world/features';
 import { SkySystem } from './world/sky';
 import { SnowParticles } from './world/particles';
@@ -69,6 +71,8 @@ export class Game {
   /** Dev-only game speed multiplier (1, 2, 5 or 10). */
   devSpeed = 1;
   readonly touch: TouchControls | null;
+  /** Post-processing on high quality; null renders straight to the screen. */
+  private post: PostFX | null = null;
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -84,11 +88,13 @@ export class Game {
     this.camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.4, 120000);
     this.scene.fog = this.sky.fog;
     this.scene.add(this.sky.group, this.snow.points);
+    if (pickQuality(touch) === 'high') this.post = new PostFX(this.renderer, this.scene, this.camera);
     this.input = new Input(canvas);
     this.touch = touch ? new TouchControls(this.input, canvas) : null;
     this.debug = new DebugPanel(this.debugActions());
     addEventListener('resize', () => {
       this.renderer.setSize(innerWidth, innerHeight, false);
+      this.post?.setSize(innerWidth, innerHeight);
       this.camera.aspect = innerWidth / innerHeight;
       this.camera.updateProjectionMatrix();
     });
@@ -96,6 +102,8 @@ export class Game {
     addEventListener('keydown', () => this.audio.init(), { once: true });
     this.wireMenus();
     if (DEV_TOOLS) {
+      // For graphics A/B checks from the console or tools: __gfx.terrainSun.uTsEnabled.value = 0
+      (globalThis as { __gfx?: object }).__gfx = { terrainSun: terrainSunUniforms };
       import('./ui/devSpeed').then(({ mountDevSpeed }) => {
         this.setDevSpeed = mountDevSpeed($('hud'), (v) => (this.devSpeed = v));
       });
@@ -109,6 +117,7 @@ export class Game {
     setLoading('Loading Everest…', 'Elevation data for the Khumbu, Western Cwm, Lhotse Face and summit ridge.');
     this.terrain = await loadTerrain(import.meta.env.BASE_URL + 'terrain/');
     this.route = new Route(this.terrain);
+    initTerrainSun(this.terrain);
     this.layout = buildLayout(this.route);
     // The chunk mesher runs in WebAssembly where it can; without it, the TypeScript path draws the same terrain.
     const kernel = await TerrainKernel.create(this.terrain, colorNoise).catch((e) => {
@@ -497,7 +506,8 @@ export class Game {
       }
     }
     this.debug.update();
-    this.renderer.render(this.scene, this.camera);
+    if (this.post) this.post.render(dt);
+    else this.renderer.render(this.scene, this.camera);
     input.endFrame();
   };
 

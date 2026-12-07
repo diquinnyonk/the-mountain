@@ -57,7 +57,8 @@ const L = await page.evaluate(() => {
   const l = window.game.layout.landmarks;
   return Object.fromEntries(Object.entries(l).map(([k, v]) => [k, v.s]).concat([['len', window.game.route.length], ['ladder', window.game.layout.ladders[3].s]]));
 });
-const shots = [
+const ONLY = (process.env.ONLY ?? '').split(',').filter(Boolean);
+const shotsAll = [
   // name, width, height, s, lateral, hour, camera
   ['summit-flags', 1200, 1200, L.len - 3, 0, 8.3, { yaw: 2.6, pitch: 0.42, dist: 7, sherpa: -4 }],
   ['ridge-sunrise', 900, 1600, L.southSummit + 30, 0.7, 4.5, { sunrise: 2.5, yaw: 0.85, pitch: 0.35, dist: 8, clipped: true }],
@@ -68,6 +69,7 @@ const shots = [
   ['western-cwm', 1600, 900, L.c1 + 1200, 0, 10, { pitch: 0.1, dist: 9 }],
   ['summit-ridge', 1200, 1500, L.len - 60, 0, 9, { pitch: 0.28, dist: 7, sherpa: 14 }],
 ];
+const shots = shotsAll.filter((x) => !ONLY.length || ONLY.includes(x[0]));
 for (const [name, w, h, s, lat, hour, cam] of shots) {
   await page.setViewportSize({ width: w, height: h });
   await page.evaluate(([s, lat, hour, cam]) => { window.__place(s, lat, hour, cam); window.game.terrainMesh.buildAll(window.game.camera.position); }, [s, lat, hour, cam]);

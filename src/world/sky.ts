@@ -3,6 +3,7 @@ import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { sunPosition, EVEREST } from './sun';
 import { clamp, lerp, smoothstep } from '../core/mathx';
 import type { WeatherSample } from '../weather/model';
+import { terrainSunUniforms } from '../render/terrainSun';
 
 /** Sky dome, sun/moon lighting, stars, cloud cover and fog, all driven by time and weather. */
 export class SkySystem {
@@ -92,6 +93,7 @@ export class SkySystem {
     this.sun.color.lerp(ALPENGLOW, glow);
     const dir = elevation > -4 ? this.sunDir : moonDir;
     this.sun.position.copy(focus).addScaledVector(dir, 600);
+    terrainSunUniforms.uTsSunDir.value.copy(dir);
     this.sun.target.position.copy(focus);
     // Overcast light is diffuse, not dark: what the sun loses comes back as sky light, so snow stays white.
     this.hemi.intensity = lerp(0.05, 0.7, day) * (0.6 + 0.4 * dim) + (1 - dim) * 1.1 * day + storm * 0.25 * day;

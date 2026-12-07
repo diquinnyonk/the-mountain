@@ -1,4 +1,5 @@
 import type * as THREE from 'three';
+import { applyTerrainSun } from '../render/terrainSun';
 
 /**
  * Adds close-range surface detail to the terrain material in the shader, so it
@@ -8,6 +9,7 @@ import type * as THREE from 'three';
  */
 export function addTerrainDetail(material: THREE.MeshStandardMaterial, low: boolean) {
   material.onBeforeCompile = (shader) => {
+    applyTerrainSun(shader, low ? 14 : 28, 'vDetailPos');
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vDetailPos;')
       .replace('#include <project_vertex>', '#include <project_vertex>\nvDetailPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');

@@ -110,6 +110,11 @@ export class Terrain {
     return { dem: this.data, routeDist: this.routeDist, detailNoise: this.noise };
   }
 
+  /** Whether DEM pixel k (row-major) lies where the summit ridge sculpt may reshape the surface. */
+  isRidgeCell(k: number): boolean {
+    return this.routeIdx[k] >= this.ridgeStart;
+  }
+
   /**
    * Whether any point within `margin` metres of the rectangle is shaped by the summit
    * ridge sculpt (or sunk under the ridge strip): there heightAt is not DEM + detail.
