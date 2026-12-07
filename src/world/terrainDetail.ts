@@ -68,9 +68,13 @@ float detailFoot;
             + (dNoise(wp * vec3(0.09, 0.2, 0.09)) - 0.5) * 0.35 * FB(11.0)
             + (dNoise(wp * 0.45) - 0.5) * 0.25 * FB(2.2);
     // Gullies hold snow, ribs and steep steps shed it.
-    float sp = sv + n - steep * 0.25 * (1.0 - sv);
+    float sp = sv + n - steep * 0.15 * (1.0 - sv);
+    // Glacier ice (the Icefall, the Lhotse Face) is the "snow" side however steep: never rock.
+    sp += ice * 0.8;
     float edge = max(0.04, foot * 0.02);
-    float snowPix = smoothstep(0.5 - 0.08 - edge, 0.5 + 0.08 + edge, sp);
+    // Biased toward snow: ground the vertex colours call half-snowy (40-degree faces) is mostly
+    // white in the Himalaya; only ground that is clearly rock stays rock.
+    float snowPix = smoothstep(0.36 - 0.08 - edge, 0.36 + 0.08 + edge, sp);
     // Rock: dark and light beds that follow the strata, and a cool tint where it's wet with melt.
     float bed = dNoise(vec3(wp.x * 0.01, wp.y * 0.35 + dNoise(wp * 0.015) * 4.0, wp.z * 0.01));
     vec3 rock = rockC * mix(0.78, 1.18, bed * FB(3.0) + 0.5 * (1.0 - FB(3.0)));

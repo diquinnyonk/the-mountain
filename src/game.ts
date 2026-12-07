@@ -90,6 +90,7 @@ export class Game {
     this.renderer.toneMappingExposure = 0.55;
     this.camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.4, 120000);
     this.scene.fog = this.sky.fog;
+    this.snow.setViewport(this.renderer.domElement.height, this.camera.fov);
     this.scene.add(this.sky.group, this.snow.points);
     if (pickQuality(touch) === 'high') {
       this.post = new PostFX(this.renderer, this.scene, this.camera);
@@ -101,6 +102,7 @@ export class Game {
     addEventListener('resize', () => {
       this.renderer.setSize(innerWidth, innerHeight, false);
       this.post?.setSize(innerWidth, innerHeight);
+      this.snow.setViewport(this.renderer.domElement.height, this.camera.fov);
       this.camera.aspect = innerWidth / innerHeight;
       this.camera.updateProjectionMatrix();
     });
