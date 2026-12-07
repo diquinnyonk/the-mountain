@@ -33,6 +33,7 @@ npm run build      # production build to dist/ (no dev tools)
 npm run build:dev  # local build with dev tools (game speed 1x / 2x / 5x / 10x)
 npm run smoke      # browser smoke test (needs `npm run dev` running; mocks Open-Meteo)
 npm run bake       # re-download elevation tiles and rebuild public/terrain/
+npm run build:wasm # recompile wasm/terrain.c (needs clang with the wasm32 target)
 ```
 
 Layout:
@@ -40,6 +41,7 @@ Layout:
 | Path | What |
 | --- | --- |
 | `tools/bake-terrain.ts` | Downloads Terrarium elevation tiles, fills voids, calibrates to surveyed heights, computes the route, writes `public/terrain/` |
+| `wasm/terrain.c`, `src/wasm/` | The terrain mesher's inner loop in WebAssembly (C, no libc): DEM sampling, detail, normals, colour, relief shading. The compiled module is embedded in `src/wasm/terrainKernel.wasm.ts`; `tests/wasm.test.ts` holds it to the TypeScript mesher |
 | `src/world/` | Heightmap sampling, chunked LOD terrain, route and sections, camps/ropes/ladders/seracs, sky and sun, snow, hazards, climber model |
 | `src/weather/` | Open-Meteo client with fallbacks, multi-level timeline, climatology, storms and bad luck |
 | `src/sim/` | Physiology and its effects on movement and vision |

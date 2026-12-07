@@ -19,6 +19,10 @@ export class Noise2 {
       this.gy[i] = Math.sin(a);
     }
   }
+  /** The permutation and gradient tables (shared with the WebAssembly terrain kernel). */
+  tables() {
+    return { perm: this.perm, gx: this.gx, gy: this.gy };
+  }
   noise(x: number, y: number): number {
     const xi = Math.floor(x), yi = Math.floor(y);
     const xf = x - xi, yf = y - yi;

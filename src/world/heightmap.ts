@@ -105,6 +105,25 @@ export class Terrain {
     return k < 0 ? -1 : this.routeIdx[k];
   }
 
+  /** What the WebAssembly terrain kernel needs to reproduce demAt/detailAt. */
+  kernelInputs() {
+    return { dem: this.data, routeDist: this.routeDist, detailNoise: this.noise };
+  }
+
+  /**
+   * Whether any point within `margin` metres of the rectangle is shaped by the summit
+   * ridge sculpt (or sunk under the ridge strip): there heightAt is not DEM + detail.
+   */
+  touchesRidge(x0: number, z0: number, x1: number, z1: number, margin: number): boolean {
+    const mpp = this.mpp, w = this.meta.width, h = this.meta.height;
+    const i0 = Math.max(0, Math.floor((x0 - margin + this.halfW) / mpp)), i1 = Math.min(w - 1, Math.floor((x1 + margin + this.halfW) / mpp));
+    const j0 = Math.max(0, Math.floor((z0 - margin + this.halfH) / mpp)), j1 = Math.min(h - 1, Math.floor((z1 + margin + this.halfH) / mpp));
+    for (let j = j0; j <= j1; j++) {
+      for (let i = i0; i <= i1; i++) if (this.routeIdx[j * w + i] >= this.ridgeStart) return true;
+    }
+    return false;
+  }
+
   heightAt(x: number, z: number): number {
     return this.baseAt(x, z) + this.detailAt(x, z);
   }

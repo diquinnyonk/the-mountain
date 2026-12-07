@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { loadTerrain, type Terrain } from './world/heightmap';
 import { Route } from './world/route';
 import { buildLayout, sectionAt, type RouteLayout } from './world/sections';
-import { TerrainMesh } from './world/terrainMesh';
+import { TerrainMesh, colorNoise } from './world/terrainMesh';
+import { TerrainKernel } from './wasm/terrainKernel';
 import { Features } from './world/features';
 import { SkySystem } from './world/sky';
 import { SnowParticles } from './world/particles';
@@ -109,7 +110,12 @@ export class Game {
     this.terrain = await loadTerrain(import.meta.env.BASE_URL + 'terrain/');
     this.route = new Route(this.terrain);
     this.layout = buildLayout(this.route);
-    this.terrainMesh = new TerrainMesh(this.terrain, this.touch ? 0.6 : 1);
+    // The chunk mesher runs in WebAssembly where it can; without it, the TypeScript path draws the same terrain.
+    const kernel = await TerrainKernel.create(this.terrain, colorNoise).catch((e) => {
+      console.warn('WebAssembly terrain kernel unavailable, meshing in TypeScript', e);
+      return undefined;
+    });
+    this.terrainMesh = new TerrainMesh(this.terrain, this.touch ? 0.6 : 1, kernel);
     this.scene.add(this.terrainMesh.group);
     this.scene.add(buildRidgeMesh(this.terrain, this.route, this.layout, this.terrainMesh.material));
     this.features = new Features(this.route, this.layout);
@@ -531,7 +537,8 @@ export class Game {
         const p = exp.player, ph = p.physiology;
         return `s=${p.s.toFixed(0)} / ${this.route.length.toFixed(0)} lat=${p.hit.lateral.toFixed(1)} mode=${p.mode} ` +
           `acclim=${ph.acclimAlt.toFixed(0)} eff=${ph.effAltitude.toFixed(0)} ams=${ph.ams.toFixed(2)} hape=${ph.hape.toFixed(2)} hace=${ph.hace.toFixed(2)} ` +
-          `ropes=${exp.world.ropeFixedTo.toFixed(0)} snow=${exp.hazards.snowLoad.toFixed(1)}cm god=${exp.god}`;
+          `ropes=${exp.world.ropeFixedTo.toFixed(0)} snow=${exp.hazards.snowLoad.toFixed(1)}cm god=${exp.god} ` +
+          `chunks wasm=${this.terrainMesh.stats.wasm} ts=${this.terrainMesh.stats.js}`;
       },
     };
   }

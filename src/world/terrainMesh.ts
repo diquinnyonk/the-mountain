@@ -3,6 +3,7 @@ import type { Terrain } from './heightmap';
 import { Noise2 } from './noise';
 import { smoothstep, clamp } from '../core/mathx';
 import { addTerrainDetail } from './terrainDetail';
+import type { TerrainKernel } from '../wasm/terrainKernel';
 
 const CHUNK_PX = 64;
 /** LOD sample spacing in DEM pixels and the camera distance (m) below which it is used. */
@@ -23,7 +24,7 @@ interface Chunk {
   pending?: number;
 }
 
-const colorNoise = new Noise2(77);
+export const colorNoise = new Noise2(77);
 
 /** Surface colour from altitude, slope and a little noise: moraine, rock, the Yellow Band, ice and snow. */
 export function terrainColor(x: number, z: number, y: number, ny: number, routeDist: number, out: THREE.Color) {
@@ -61,8 +62,10 @@ export class TerrainMesh {
   readonly material: THREE.MeshStandardMaterial;
   private chunks: Chunk[] = [];
   private queue: Chunk[] = [];
+  /** Chunks built by the WebAssembly kernel vs the TypeScript path (for the debug panel). */
+  readonly stats = { wasm: 0, js: 0 };
 
-  constructor(private terrain: Terrain, private lodScale = 1) {
+  constructor(private terrain: Terrain, private lodScale = 1, private kernel?: TerrainKernel) {
     this.material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0, side: THREE.DoubleSide, shadowSide: THREE.FrontSide });
     addTerrainDetail(this.material, lodScale < 1);
     const nx = Math.ceil(terrain.width / CHUNK_PX), nz = Math.ceil(terrain.height / CHUNK_PX);
@@ -131,16 +134,26 @@ export class TerrainMesh {
     const z0 = cj * CHUNK_PX * mpp - t.halfH;
     const d = step * mpp;
     const detailed = step <= 1;
-    // Under the summit-ridge strip the coarse terrain sinks out of sight (see RidgeMesh).
-    const h = (x: number, z: number) => (detailed ? t.heightAt(x, z) : t.baseAt(x, z)) - t.renderSink(x, z);
     // Grid plus a one-vertex skirt ring hanging below the edges to hide LOD cracks.
     const total = n * n + 4 * n;
     const pos = new Float32Array(total * 3);
     const nor = new Float32Array(total * 3);
     const col = new Float32Array(total * 3);
-    const color = new THREE.Color();
     const e = Math.max(1.5, d * 0.5);
-    let k = 0;
+    const span = (n - 1) * d;
+    let heights: Float32Array;
+    let k: number;
+    if (this.kernel && !t.touchesRidge(x0, z0, x0 + span, z0 + span, e + 2 * mpp)) {
+      const g = this.kernel.buildGrid(x0, z0, d, n, detailed);
+      pos.set(g.pos); nor.set(g.nor); col.set(g.col);
+      heights = g.heights;
+      k = n * n;
+      this.stats.wasm++;
+    } else {
+      ({ heights, k } = this.buildGridJs(x0, z0, d, n, detailed, pos, nor, col));
+      this.stats.js++;
+    }
+    const color = new THREE.Color();
     const put = (x: number, z: number, y: number, nx: number, ny: number, nz: number) => {
       pos[k * 3] = x; pos[k * 3 + 1] = y; pos[k * 3 + 2] = z;
       nor[k * 3] = nx; nor[k * 3 + 1] = ny; nor[k * 3 + 2] = nz;
@@ -148,20 +161,6 @@ export class TerrainMesh {
       col[k * 3] = color.r; col[k * 3 + 1] = color.g; col[k * 3 + 2] = color.b;
       k++;
     };
-    const heights = new Float32Array(n * n);
-    const rNear = Math.max(40, d * 2);
-    for (let j = 0; j < n; j++) {
-      for (let i = 0; i < n; i++) {
-        const x = x0 + i * d, z = z0 + j * d;
-        const y = h(x, z);
-        heights[j * n + i] = y;
-        const hx = h(x + e, z) - h(x - e, z);
-        const hz = h(x, z + e) - h(x, z - e);
-        const l = Math.hypot(hx, 2 * e, hz);
-        put(x, z, y, -hx / l, (2 * e) / l, -hz / l);
-        this.reliefShade(col, k - 1, x, z, y, rNear);
-      }
-    }
     const drop = 6 + d * 2;
     const edge = (i: number, j: number) => {
       const s = (j * n + i) * 3;
@@ -200,6 +199,35 @@ export class TerrainMesh {
     geo.setIndex(total > 65535 ? new THREE.Uint32BufferAttribute(idx, 1) : new THREE.Uint16BufferAttribute(idx, 1));
     geo.computeBoundingSphere();
     return geo;
+  }
+
+  /** The vertex grid in TypeScript: the reference the WebAssembly kernel mirrors, and the ridge path. */
+  private buildGridJs(x0: number, z0: number, d: number, n: number, detailed: boolean, pos: Float32Array, nor: Float32Array, col: Float32Array) {
+    const t = this.terrain;
+    // Under the summit-ridge strip the coarse terrain sinks out of sight (see RidgeMesh).
+    const h = (x: number, z: number) => (detailed ? t.heightAt(x, z) : t.baseAt(x, z)) - t.renderSink(x, z);
+    const color = new THREE.Color();
+    const e = Math.max(1.5, d * 0.5);
+    const rNear = Math.max(40, d * 2);
+    const heights = new Float32Array(n * n);
+    let k = 0;
+    for (let j = 0; j < n; j++) {
+      for (let i = 0; i < n; i++) {
+        const x = x0 + i * d, z = z0 + j * d;
+        const y = h(x, z);
+        heights[k] = y;
+        const hx = h(x + e, z) - h(x - e, z);
+        const hz = h(x, z + e) - h(x, z - e);
+        const l = Math.hypot(hx, 2 * e, hz);
+        pos[k * 3] = x; pos[k * 3 + 1] = y; pos[k * 3 + 2] = z;
+        nor[k * 3] = -hx / l; nor[k * 3 + 1] = (2 * e) / l; nor[k * 3 + 2] = -hz / l;
+        terrainColor(x, z, y, (2 * e) / l, t.routeDistance(x, z), color);
+        col[k * 3] = color.r; col[k * 3 + 1] = color.g; col[k * 3 + 2] = color.b;
+        this.reliefShade(col, k, x, z, y, rNear);
+        k++;
+      }
+    }
+    return { heights, k };
   }
 
   /**

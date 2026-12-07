@@ -14,7 +14,8 @@
     "video": "node tools/record-video.mjs",
     "bake": "tsx tools/bake-terrain.ts",
     "build:artifact": "npm run build && tsx tools/build-artifact.ts",
-    "build:site": "node tools/build-site.mjs"
+    "build:site": "node tools/build-site.mjs",
+    "build:wasm": "node tools/build-wasm.mjs"
   },
   "dependencies": {
     "three": "0.170.0"
