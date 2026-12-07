@@ -41,6 +41,46 @@ float detailFoot;
 #define BAND(wavelength) (1.0 - smoothstep(0.18 * (wavelength), 0.45 * (wavelength), detailFoot))`)
       .replace('#include <color_fragment>', `#include <color_fragment>
 {
+  // Snow and rock per pixel. The vertex colours decide them every 4-8 m (coarser far away),
+  // which smears into blobs; here the vertex colour only says roughly how snowy the ground is,
+  // and the edge between snow and rock is drawn per pixel from slope and multi-scale noise,
+  // with the rock palette (moraine, grey schist, the Yellow Band) from altitude.
+  highp vec3 wp = vDetailPos;
+  float dist = length(vViewPosition);
+  float near = 1.0 - smoothstep(6000.0, 12000.0, dist);
+  if (near > 0.0) {
+    float foot = max(length(dFdx(wp)), length(dFdy(wp)));
+    vec3 rockC = vec3(0.3, 0.28, 0.27);
+    float yb = smoothstep(7380.0, 7450.0, wp.y) * (1.0 - smoothstep(7650.0, 7720.0, wp.y));
+    rockC += yb * vec3(0.22, 0.15, 0.02);
+    rockC += (1.0 - smoothstep(5330.0, 5480.0, wp.y)) * vec3(0.1, 0.09, 0.08);
+    vec3 snowC = vec3(0.83, 0.86, 0.91);
+    vec3 vc = vColor;
+    float lr = dot(rockC, vec3(0.3333)), ls = dot(snowC, vec3(0.3333));
+    float sv = clamp((dot(vc, vec3(0.3333)) - lr) / (ls - lr), 0.0, 1.0);
+    // Blue glacier ice keeps its vertex colour as the "snow" side.
+    float ice = smoothstep(0.1, 0.24, vc.b - vc.r);
+    snowC = mix(snowC, vc / max(0.35, sv), ice);
+    vec3 wn = normalize((vec4(vNormal, 0.0) * viewMatrix).xyz);
+    float steep = smoothstep(0.82, 0.55, wn.y);
+    #define FB(w) (1.0 - smoothstep(0.25 * (w), 0.6 * (w), foot))
+    float n = (dNoise(wp * vec3(0.022, 0.05, 0.022)) - 0.5) * 0.55
+            + (dNoise(wp * vec3(0.09, 0.2, 0.09)) - 0.5) * 0.35 * FB(11.0)
+            + (dNoise(wp * 0.45) - 0.5) * 0.25 * FB(2.2);
+    // Gullies hold snow, ribs and steep steps shed it.
+    float sp = sv + n - steep * 0.25 * (1.0 - sv);
+    float edge = max(0.04, foot * 0.02);
+    float snowPix = smoothstep(0.5 - 0.08 - edge, 0.5 + 0.08 + edge, sp);
+    // Rock: dark and light beds that follow the strata, and a cool tint where it's wet with melt.
+    float bed = dNoise(vec3(wp.x * 0.01, wp.y * 0.35 + dNoise(wp * 0.015) * 4.0, wp.z * 0.01));
+    vec3 rock = rockC * mix(0.78, 1.18, bed * FB(3.0) + 0.5 * (1.0 - FB(3.0)));
+    vec3 pix = mix(rock, snowC, snowPix);
+    // Keep the vertex relief shading (crest light, hollow dark) by carrying its brightness ratio.
+    float relief = clamp(dot(vc, vec3(0.3333)) / max(0.05, dot(mix(rockC, snowC, sv), vec3(0.3333))), 0.75, 1.15);
+    diffuseColor.rgb = mix(diffuseColor.rgb, pix * relief, near);
+  }
+}
+{
   highp vec3 p = vDetailPos;
   detailFade = 1.0 - smoothstep(40.0, 220.0, length(vViewPosition));
   // Metres covered by one pixel here: any layer finer than ~2 pixels fades out instead of aliasing.
@@ -50,7 +90,7 @@ float detailFoot;
   // Beyond the fade distance there's nothing to add: skip the noise entirely.
   if (detailFade > 0.001) {
   // Snow shows as bright vertex colour, rock as dark.
-  detailSnow = smoothstep(0.45, 0.75, dot(vColor, vec3(0.3333)));
+  detailSnow = smoothstep(0.45, 0.75, dot(diffuseColor.rgb, vec3(0.3333)));
   // Snow: sastrugi ridges stretched along the prevailing westerly wind.
   float ridge = mix(0.5, 1.0 - abs(dNoise(vec3(p.x * 0.25, p.y * 0.4, p.z * 0.95)) * 2.0 - 1.0), BAND(1.05));
   detailGrain = mix(0.5, dNoise(p * 2.3), BAND(0.45));

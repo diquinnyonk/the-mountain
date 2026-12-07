@@ -233,14 +233,49 @@ diffuseColor.a *= edge * (0.55 + 0.3 * print);`);
 
   private buildSeracs() {
     const L = this.layout.landmarks;
-    const geo = new THREE.IcosahedronGeometry(1, 0);
-    // Squash and shear the base shape so instances read as broken ice blocks.
+    // A serac is a tower of glacier ice: near-vertical walls, a slumped snow cap, fractured
+    // edges. Start from a subdivided box, taper it, and break its faces with deterministic noise.
+    const geo = new THREE.BoxGeometry(1, 1, 1, 3, 5, 3).toNonIndexed();
     const pa = geo.getAttribute('position');
+    const jit = (x: number, y: number, z: number, k: number) => {
+      const v = Math.sin(x * 12.9898 + y * 78.233 + z * 37.719 + k * 11.1) * 43758.5453;
+      return v - Math.floor(v) - 0.5;
+    };
     for (let i = 0; i < pa.count; i++) {
-      pa.setXYZ(i, pa.getX(i) * 1.1, pa.getY(i) * 0.8 + 0.4, pa.getZ(i) * 0.9 + pa.getY(i) * 0.25);
+      const x = pa.getX(i), y = pa.getY(i), z = pa.getZ(i);
+      // Same corner, same jitter, so the broken faces stay watertight.
+      const taper = 1 - (y + 0.5) * 0.28;
+      const cap = y > 0.49 ? 0.12 * (1 - 4 * (x * x + z * z)) : 0;
+      pa.setXYZ(i,
+        (x + jit(x, y, z, 1) * 0.16) * taper,
+        y + 0.5 + jit(x, y, z, 2) * 0.12 + cap,
+        (z + jit(x, y, z, 3) * 0.16) * taper + (y + 0.5) * 0.12);
     }
+    // The unit box is half the size of the old icosahedron the placement sizes were tuned for.
+    geo.scale(1.8, 1.7, 1.8);
     geo.computeVertexNormals();
-    const mat = new THREE.MeshStandardMaterial({ color: 0xdceefa, roughness: 0.35, metalness: 0, flatShading: true });
+    // Walls: blue glacier ice with horizontal annual layers, deepest blue low in the cracks.
+    // Anything facing up holds snow.
+    const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.3, metalness: 0, flatShading: true });
+    mat.onBeforeCompile = (sh) => {
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vSeracW;')
+        .replace('#include <project_vertex>', '#include <project_vertex>\nvSeracW = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;');
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vSeracW;')
+        .replace('#include <color_fragment>', `#include <color_fragment>
+{
+  vec3 fn = normalize(cross(dFdx(vSeracW), dFdy(vSeracW)));
+  float up = smoothstep(0.45, 0.75, fn.y);
+  float layer = sin(vSeracW.y * 2.1 + sin(vSeracW.x * 0.3 + vSeracW.z * 0.2) * 1.5) * 0.5 + 0.5;
+  vec3 ice = mix(vec3(0.52, 0.74, 0.88), vec3(0.72, 0.86, 0.95), layer);
+  float low = 1.0 - clamp((vSeracW.y - floor(vSeracW.y / 40.0) * 40.0) / 6.0, 0.0, 1.0);
+  ice *= 1.0 - 0.15 * low;
+  diffuseColor.rgb *= mix(ice, vec3(0.92, 0.95, 0.98), up);
+}`)
+        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(0.18, 0.85, smoothstep(0.45, 0.75, normalize(cross(dFdx(vSeracW), dFdy(vSeracW))).y));');
+    };
+    mat.customProgramCacheKey = () => 'serac';
     const placements: THREE.Matrix4[] = [];
     const p = new THREE.Vector3(), t = new THREE.Vector3();
     const q = new THREE.Quaternion(), sc = new THREE.Vector3(), e = new THREE.Euler();
@@ -261,7 +296,11 @@ diffuseColor.a *= edge * (0.55 + 0.3 * print);`);
       }
     }
     const mesh = new THREE.InstancedMesh(geo, mat, placements.length);
-    placements.forEach((m, i) => mesh.setMatrixAt(i, m));
+    const tone = new THREE.Color();
+    placements.forEach((m, i) => {
+      mesh.setMatrixAt(i, m);
+      mesh.setColorAt(i, tone.setScalar(this.rng.range(0.88, 1.04)));
+    });
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     this.group.add(mesh);
