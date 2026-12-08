@@ -50,6 +50,17 @@ export class Hud {
     if (!on) this.clearFx();
   }
 
+  private lastRace = '';
+  /** Race standings panel (null hides it). */
+  race(html: string | null) {
+    const el = $('hud-race');
+    el.hidden = html === null;
+    if (html !== null && html !== this.lastRace) {
+      this.lastRace = html;
+      el.innerHTML = html;
+    }
+  }
+
   clearFx() {
     this.canvas.style.filter = '';
     for (const id of ['fx-vignette', 'fx-headache', 'fx-glare']) $(id).style.opacity = '0';

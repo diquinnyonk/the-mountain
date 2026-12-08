@@ -25,6 +25,8 @@ export interface PlayerView {
   atCamp: LandmarkId | null;
   /** Route distance per game second (signed), smoothed. */
   velocityS: number;
+  /** Able to be shoved: on their feet, not on a ladder or already sliding. */
+  standing: boolean;
 }
 
 export interface WorldFlags {
@@ -52,4 +54,6 @@ export interface World {
   log(text: string): void;
   /** Give the player something (oxygen, medicine, help). */
   givePlayer(kind: 'o2' | 'dex' | 'nifedipine' | 'tea', from: Npc): void;
+  /** Someone barges into the player (race mode). */
+  shovePlayer?(from: Npc, force: number): void;
 }

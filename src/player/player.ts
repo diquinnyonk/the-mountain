@@ -9,6 +9,7 @@ import { inSpan } from '../world/sections';
 import type { WeatherSample } from '../weather/model';
 import type { Rng } from '../core/rng';
 import { clamp, smoothstep } from '../core/mathx';
+import { shoveOutcome, type ShoveResult } from '../race';
 
 export type PlayerMode = 'walk' | 'ladder' | 'slip' | 'rest' | 'tent' | 'down' | 'dead';
 
@@ -118,6 +119,51 @@ export class Player {
   forceStop(seconds: number, reason: string) {
     this.stopTimer = Math.max(this.stopTimer, seconds);
     this.stopReason = reason;
+  }
+
+  /** Able to be knocked about: on your feet, not on a ladder, sliding or in the tent. */
+  get standing() {
+    return this.mode === 'walk' || this.mode === 'rest';
+  }
+
+  /** Someone barges into you, pushing along (dx, dz). On open steep ground you may go over. */
+  shove(dx: number, dz: number, force: number, by: string): ShoveResult {
+    if (!this.standing) return 'held';
+    const l = Math.hypot(dx, dz) || 1;
+    dx /= l;
+    dz /= l;
+    const footing = clamp(0.5 + this.physiology.energy / 160, 0.4, 1.3);
+    const slopeDeg = this.route.terrain.slopeAt(this.pos.x, this.pos.z);
+    const r = shoveOutcome({ slopeDeg, clipped: this.clipped, force, footing, roll: this.rng.next() });
+    this.mode = 'walk';
+    if (r === 'fall') {
+      this.startSlip();
+      this.slipVel.set(dx * (1.5 + force * 1.5), 0, dz * (1.5 + force * 1.5));
+      this.showAlert(`${by} shoves you off your feet!`, 2.5);
+      return r;
+    }
+    if (r !== 'held') {
+      const push = r === 'stumble' ? 1.6 : 0.9;
+      const nx = this.pos.x + dx * push, nz = this.pos.z + dz * push;
+      if (this.route.terrain.inBounds(nx, nz, 30)) {
+        this.pos.x = nx;
+        this.pos.z = nz;
+        this.pos.y = this.route.terrain.heightAt(nx, nz);
+        this.hit = this.route.closest(nx, nz, this.hit.index);
+      }
+      this.events.push('stumble');
+    }
+    this.forceStop(r === 'stumble' ? 1.6 : r === 'stagger' ? 1 : 0.5, r === 'stumble' ? 'Knocked into the snow' : 'Shoved');
+    this.showAlert(r === 'held' ? `${by} barges past. The fixed line holds you.` : r === 'stumble' ? `${by} knocks you down!` : `${by} shoves past you.`, 2);
+    return r;
+  }
+
+  /** Clip straight into the fixed line if there is one here (race start). */
+  clipIn(ropeFixedTo: number): boolean {
+    if (this.clipped || !this.canClip(ropeFixedTo)) return this.clipped;
+    this.clipped = true;
+    this.lastAnchor = Math.floor(this.hit.s / ANCHOR_SPACING);
+    return true;
   }
 
   canClip(ropeFixedTo: number): boolean {

@@ -96,7 +96,7 @@ export class Director {
     void L;
   }
 
-  private add(n: Npc) {
+  add(n: Npc) {
     this.npcs.push(n);
     return n;
   }
@@ -194,7 +194,8 @@ export class Director {
       const near = Math.abs(n.s - w.player.s) < 250;
       n.btAccum += dt;
       const interval = near ? 0 : 20;
-      if (n.btAccum >= interval) {
+      if (n.fall) n.btAccum = 0;
+      else if (n.btAccum >= interval) {
         n.bt.tick({ now: w.now, dt: n.btAccum });
         n.btAccum = 0;
       }

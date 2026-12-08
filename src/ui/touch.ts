@@ -36,6 +36,7 @@ export class TouchControls {
         <button class="tbtn small" data-toggle-pack>Pack</button>
         <button class="tbtn small" data-tap="KeyR">Rest</button>
         <button class="tbtn small push" data-hold="ShiftLeft">Push</button>
+        <button class="tbtn small shove" data-tap="KeyF">Shove</button>
         <button class="tbtn action" data-action>Action</button>
       </div>
       <div class="pack" hidden>

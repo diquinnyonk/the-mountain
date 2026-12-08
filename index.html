@@ -19,12 +19,13 @@
     <div id="hud-compass"></div>
     <div id="hud-weather" class="panel"></div>
     <div id="hud-conditions"></div>
+    <div id="hud-race" class="panel" hidden></div>
     <div id="hud-prompt"></div>
     <div id="hud-alert"></div>
     <div id="hud-radio" class="panel"></div>
     <div id="hud-vitals" class="panel"></div>
     <canvas id="hud-minimap" width="176" height="176" title="Map (M)"></canvas>
-    <div id="hud-keys">WASD move · Shift push · E clip/interact · R rest · C camp · [ ] O₂ flow · 1 drink · 2 eat · 3 dex · 4 nifedipine · G goggles · L lamp · T guide · M map · Esc menu</div>
+    <div id="hud-keys">WASD move · Shift push · F shove · E clip/interact · R rest · C camp · [ ] O₂ flow · 1 drink · 2 eat · 3 dex · 4 nifedipine · G goggles · L lamp · T guide · M map · Esc menu</div>
   </div>
 
   <section id="screen-title" class="screen">
@@ -88,6 +89,19 @@
             <button data-v="bc" class="on">Base Camp</button><button data-v="c1">Camp 1</button><button data-v="c2">Camp 2</button><button data-v="c3">Camp 3</button><button data-v="c4">South Col</button><button data-v="summit">Summit</button>
           </div>
           <p class="hint" id="plan-start-hint">The whole climb, from the foot of the Icefall.</p>
+          <label>Mode</label>
+          <div class="seg" id="plan-race">
+            <button data-v="off" class="on">Expedition</button><button data-v="up">Race up</button><button data-v="down">Race down</button>
+          </div>
+          <div id="plan-race-opts" hidden>
+            <div class="seg" id="plan-race-length">
+              <button data-v="stage" class="on">To the next camp</button><button data-v="full">All the way</button>
+            </div>
+            <div class="seg" id="plan-rivals">
+              <button data-v="3">3 rivals</button><button data-v="5" class="on">5 rivals</button><button data-v="8">8 rivals</button>
+            </div>
+          </div>
+          <p class="hint" id="plan-race-hint"></p>
           <label>Support</label>
           <div class="seg" id="plan-sherpa">
             <button data-v="yes" class="on">Climb with Pemba Sherpa</button>

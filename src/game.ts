@@ -31,6 +31,7 @@ import { DEV_TOOLS } from './core/devtools';
 import { RockScatter } from './world/scatter';
 import { SummitPlume } from './world/plume';
 import { EverestMap, type MapState } from './ui/map';
+import { raceBoard } from './ui/raceBoard';
 
 type Mode = 'menu' | 'play' | 'pause' | 'camp' | 'dialog' | 'end' | 'map';
 
@@ -390,7 +391,8 @@ export class Game {
     const e = exp.ending!;
     this.mode = 'end';
     this.hud.show(false);
-    $('end-eyebrow').textContent = e.kind === 'death' ? 'Expedition over' : e.kind === 'summit' ? 'Success' : 'You came home';
+    $('end-eyebrow').textContent = e.kind === 'race' ? 'Race result' : exp.race ? (e.kind === 'death' ? 'Race over' : 'Race result')
+      : e.kind === 'death' ? 'Expedition over' : e.kind === 'summit' ? 'Success' : 'You came home';
     $('end-title').textContent = e.title;
     $('end-text').textContent = e.text;
     $('end-stats').innerHTML = Object.entries(exp.stats()).map(([k, v]) => `<div><b>${esc(v)}</b><span>${esc(k)}</span></div>`).join('');
@@ -420,6 +422,7 @@ export class Game {
     if (exp && this.mode === 'play') {
       if (input.wasPressed('Escape')) {
         this.mode = 'pause';
+        $('btn-calloff').textContent = exp.race ? 'Retire from the race' : 'Call off the expedition';
         showScreen('pause');
       } else if (input.wasPressed('KeyB')) {
         this.showBT = !this.showBT;
@@ -510,6 +513,7 @@ export class Game {
         daylight: this.sky.daylight, dexActive: p.meds.dexUntil > exp.clock.time, nifActive: p.meds.nifedipineUntil > exp.clock.time,
         radio: exp.radioLog,
       }, this.realTime);
+      this.hud.race(exp.race ? raceBoard(exp) : null);
       this.audio.update(dt, {
         windKmh: weather.windKmh, breathRate: p.effects.breathRate, exertion: p.speedVisual > 0 ? 0.8 : 0.2,
         heartRate: p.effects.heartRate, spo2: p.physiology.spo2, sheltered: p.mode === 'tent', mask: p.gear.o2Flowing > 0,

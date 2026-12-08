@@ -605,7 +605,21 @@ export class ClimberModel {
     aR.shoulder.rotation.set(j.shoulderR, 0, j.armOutR);
     aL.elbow.rotation.x = j.elbowL;
     aR.elbow.rotation.x = j.elbowR;
-    this.body.rotation.x = -Math.PI / 2 * j.lie;
+    // Lying: the head points back along the facing direction; pitch it to follow the slope there,
+    // so a fallen climber lies on a steep face instead of sticking out of it.
+    let slopeLie = 0, rollLie = 0;
+    if (j.lie > 0.01 && this.ground) {
+      const r = this.root, yaw = r.rotation.y, back = 1.2, w = 0.6;
+      const g0 = this.ground(r.position.x, r.position.z);
+      const hx = r.position.x - Math.sin(yaw) * back, hz = r.position.z - Math.cos(yaw) * back;
+      slopeLie = THREE.MathUtils.clamp(Math.atan2(this.ground(hx, hz) - g0, back), -1.1, 1.1);
+      // Across the body: local +x is (cos yaw, -sin yaw) in the world.
+      const cx = r.position.x - Math.sin(yaw) * 0.6, cz = r.position.z - Math.cos(yaw) * 0.6;
+      const right = this.ground(cx + Math.cos(yaw) * w, cz - Math.sin(yaw) * w), left = this.ground(cx - Math.cos(yaw) * w, cz + Math.sin(yaw) * w);
+      rollLie = THREE.MathUtils.clamp(Math.atan2(right - left, 2 * w), -1.1, 1.1);
+    }
+    this.body.rotation.x = -Math.PI / 2 * j.lie + slopeLie * j.lie;
+    this.root.rotation.z = rollLie * j.lie;
     // Lying on the back: lift by the depth of the pack.
     this.body.position.set(0, 0.3 * j.lie, 0.1 * j.lie);
   }

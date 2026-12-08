@@ -24,6 +24,9 @@ import type { ActionKind } from './ui/touch';
 import { GameClock, HOUR, formatLocalDate, formatLocalTime, localMidnightUtc } from './core/clock';
 import { Rng } from './core/rng';
 import { clamp, lerp } from './core/mathx';
+import { RaceDirector } from './ai/raceDirector';
+import { shoveComplaint, shoveNpc } from './ai/shove';
+import { ordinal, raceClock, raceCourse, crossed, type RaceCourse } from './race';
 
 export interface JournalEntry {
   time: number;
@@ -31,7 +34,7 @@ export interface JournalEntry {
 }
 
 export interface Ending {
-  kind: 'death' | 'summit' | 'retreat';
+  kind: 'death' | 'summit' | 'retreat' | 'race';
   title: string;
   text: string;
 }
@@ -92,19 +95,26 @@ export class Expedition {
   private ladderLogged = false;
   private lastSave = 0;
   private reopenTimer = 0;
+  /** Race mode, when the settings ask for one. */
+  race: RaceDirector | null = null;
+  private shoveCooldown = 0;
 
-  constructor(private ctx: SceneContext, readonly settings: ExpeditionSettings, readonly weather: WeatherTimeline, save?: SaveData) {
+  constructor(readonly ctx: SceneContext, readonly settings: ExpeditionSettings, readonly weather: WeatherTimeline, save?: SaveData) {
     const { route, layout, scene } = ctx;
     this.rng = new Rng('player:' + settings.date);
     const startId = this.startCamp;
     const startCamp = layout.landmarks[startId];
     // At the South Col you arrive in the afternoon, ready to rest before a night summit push.
     // The South Col in the afternoon, ready to rest before a night push; the summit at 08:00 after the night's climb.
-    const start = localMidnightUtc(settings.date) + (startId === 'c4' ? 14 : startId === 'summit' ? 8 : 7) * HOUR;
+    const course: RaceCourse | null = settings.race ? raceCourse(layout, route.length, startId, settings.race) : null;
+    // Races start at 07:00 (08:00 on the summit) so they run in daylight.
+    const startHour = startId === 'summit' ? 8 : startId === 'c4' && !course ? 14 : 7;
+    const start = localMidnightUtc(settings.date) + startHour * HOUR;
     this.startTime = start;
     this.clock = new GameClock(start);
     this.player = new Player(route, layout, this.rng);
-    this.player.placeAt(startId === 'summit' ? route.length - 3 : startCamp.s + (startId === 'bc' ? 14 : 6), startId === 'summit' ? 0 : 4);
+    if (course) this.player.placeAt(course.startS, 0);
+    else this.player.placeAt(startId === 'summit' ? route.length - 3 : startCamp.s + (startId === 'bc' ? 14 : 6), startId === 'summit' ? 0 : 4);
     this.prevS = this.player.s;
     const g = this.player.gear;
     const ph = this.player.physiology;
@@ -147,7 +157,8 @@ export class Expedition {
     const season = seasonFor(start, route.length, layout.landmarks.c1.s);
     // Starting high means the ropes got you there: fixed at least to your camp, and to the
     // summit if you start at Camp 3 or above (a summit push only goes on fixed lines).
-    const ropesTo = startId === 'bc' ? 0 : ['c3', 'c4', 'summit'].includes(startId) ? route.length : startCamp.s + 50;
+    // Race organisers make sure the lines are fixed the whole way.
+    const ropesTo = course ? route.length : startId === 'bc' ? 0 : ['c3', 'c4', 'summit'].includes(startId) ? route.length : startCamp.s + 50;
     this.season = { ...season, ropeFront: Math.max(season.ropeFront, ropesTo) };
     const self = this;
     const playerView: PlayerView = {
@@ -164,6 +175,7 @@ export class Expedition {
       get inTent() { return self.player.mode === 'tent'; },
       get atCamp() { return self.campHere()?.id ?? null; },
       get velocityS() { return self.velocityS; },
+      get standing() { return self.player.standing; },
     };
     this.world = {
       get now() { return self.clock.time; },
@@ -178,8 +190,19 @@ export class Expedition {
       radio: (from, text, kind = 'info') => this.radio(from, text, kind),
       log: (text) => this.log(text),
       givePlayer: (kind, from) => this.receive(kind, from),
+      shovePlayer: (from, force) => this.shovedBy(from, force),
     };
     this.director = new Director(this.world, settings.date, this.season, settings.sherpa, this.player.s);
+    if (course && settings.race) {
+      this.race = new RaceDirector(this.world, this.director, course, settings.race, settings.date, ph.acclimAlt);
+      if (Math.max(route.altitudeAt(course.startS), route.altitudeAt(course.finishS)) > 7000) {
+        // Racing in the death zone: on gas from the gun, with a spare.
+        g.downSuit = true;
+        g.litres = Math.max(g.litres, 1080);
+        g.bottles = Math.max(g.bottles, 2);
+        g.flowLpm = Math.max(g.flowLpm, 2);
+      }
+    }
     scene.add(this.director.group);
     this.hazards = new Hazards(route, layout, settings.date);
     scene.add(this.hazards.group);
@@ -206,6 +229,11 @@ export class Expedition {
 
     if (save) {
       this.restore(save);
+    } else if (course && this.race) {
+      const name = (id: string) => (id === 'summit' ? 'the summit' : layout.landmarks[id as LandmarkId].name);
+      this.log(`Race ${course.dir} from ${name(course.from)} to ${name(course.to)} against ${this.race.racers.length} rivals, ${formatLocalDate(start)}.`);
+      this.radio('Race control', `Racers to the line. ${course.dir === 'up' ? 'Uphill' : 'Downhill'} to ${name(course.to)}. Fixed lines are in the whole way: clip in on the steep ground. On my count.`, 'info');
+      this.race.introduce();
     } else {
       if (startId === 'bc') this.log(`Arrived at Everest Base Camp, 5,364 m, on ${formatLocalDate(start)}.`);
       else if (startId === 'summit') this.log(`On the summit of Everest, 8,849 m, at 08:00 on ${formatLocalDate(start)}, after climbing through the night from the South Col. Now the descent.`);
@@ -216,6 +244,8 @@ export class Expedition {
     }
     this.weatherHere = weather.sample(this.clock.time, this.player.altitude);
     this.ctx.features.setRopesFixedTo(this.world.ropeFixedTo);
+    // On the start line you're already clipped into the fixed rope, if there is one.
+    if (this.race) this.player.clipIn(this.world.ropeFixedTo);
   }
 
   /** The camp this expedition started from (older saves have none: Base Camp). */
@@ -292,6 +322,8 @@ export class Expedition {
 
     this.handleKeys(input);
     if (this.ending) return;
+    this.raceStartLine(dt);
+    this.shoveCooldown = Math.max(0, this.shoveCooldown - dt);
     const before = p.pos.clone();
     const res = p.update(dt, {
       input, cameraYaw: this.follow.yaw, weather: w, now, daylight, ropeFixedTo: this.world.ropeFixedTo,
@@ -328,7 +360,9 @@ export class Expedition {
     }
     this.hazards.update(dt, [this.playerTarget(), ...this.npcTargets()]);
 
+    this.updateFalls(dt);
     this.director.tick(gs);
+    if (this.race) for (const m of this.race.update()) this.radio(m.from, m.text, 'info');
     if (Math.abs(this.world.ropeFixedTo - this.lastRopeDraw) > 3) {
       this.lastRopeDraw = this.world.ropeFixedTo;
       this.ctx.features.setRopesFixedTo(this.world.ropeFixedTo);
@@ -402,6 +436,7 @@ export class Expedition {
     if (input.wasPressed('KeyL')) {
       g.headlamp = !g.headlamp && g.headlampBattery > 0;
     }
+    if (input.wasPressed('KeyF')) this.shove();
     if (input.wasPressed('KeyE')) {
       const doc = this.director.doctor;
       if (doc.pos.distanceTo(p.pos) < 6) {
@@ -420,6 +455,114 @@ export class Expedition {
 
   /** Set when an NPC conversation should be shown. */
   dialog: { title: string; text: string } | null = null;
+
+  /** Hold everyone on the line through the countdown, then fire the gun. */
+  private raceStartLine(dt: number) {
+    const race = this.race;
+    if (!race || race.started()) return;
+    const call = race.tickCountdown(dt);
+    if (!race.started()) this.player.forceStop(0.1, 'On the start line…');
+    if (call) {
+      this.player.showAlert(call, call === 'GO!' ? 1.5 : 0.9);
+      this.follow.addShake(call === 'GO!' ? 0.3 : 0.08);
+      if (call === 'GO!') {
+        this.ctx.audio.clip();
+        this.log('The race is on.');
+      }
+    }
+  }
+
+  /** The nearest climber you could shove, if any is within reach. */
+  shoveTarget(): Npc | null {
+    const p = this.player;
+    let best: Npc | null = null, bd = 2.6;
+    for (const n of this.world.npcs) {
+      if (n.dead || n.inTent || n.fall || !n.visible) continue;
+      const d = n.pos.distanceTo(p.pos);
+      if (d < bd) {
+        bd = d;
+        best = n;
+      }
+    }
+    return best;
+  }
+
+  /** F: shove whoever is in front of you out of the way. */
+  private shove() {
+    const p = this.player;
+    if (!p.standing || this.shoveCooldown > 0) return;
+    if (this.race && !this.race.started()) {
+      p.showAlert('Wait for the gun.', 1.2);
+      return;
+    }
+    const n = this.shoveTarget();
+    if (!n) {
+      p.showAlert('Nobody within reach.', 1.2);
+      return;
+    }
+    this.shoveCooldown = 1.2;
+    p.forceStop(0.5, 'Shoving');
+    p.physiology.energy = Math.max(0, p.physiology.energy - 2);
+    p.heading = Math.atan2(n.pos.x - p.pos.x, n.pos.z - p.pos.z);
+    // Pushing hard takes breath you don't have up high.
+    const force = clamp(0.7 + p.physiology.energy / 250 - Math.max(0, p.physiology.effAltitude - 7500) / 4000, 0.45, 1.1);
+    const r = shoveNpc(this.world, n, p.pos.x, p.pos.z, force, 'You', this.rng);
+    this.ctx.audio.clip();
+    this.model.flinch();
+    if (this.race) this.race.shovesByPlayer++;
+    switch (r) {
+      case 'held': p.showAlert(`${n.name} grabs the fixed line and glares at you.`, 2); break;
+      case 'stagger': p.showAlert(`${n.name} staggers aside.`, 1.8); break;
+      case 'stumble': p.showAlert(`${n.name} goes down in the snow.`, 2); break;
+      case 'fall':
+        p.showAlert(`${n.name} goes over and starts to slide!`, 2.5);
+        this.follow.addShake(0.3);
+        this.log(`Shoved ${n.name} off their feet at ${Math.round(n.altitude).toLocaleString()} m.`);
+        if (this.race) this.race.knockedDownByPlayer++;
+        break;
+    }
+    if (r !== 'fall' && this.rng.chance(r === 'held' ? 0.4 : 0.75)) this.radio(n.name, shoveComplaint(this.rng), 'warn');
+  }
+
+  /** A rival barges into you. */
+  private shovedBy(from: Npc, force: number) {
+    const p = this.player;
+    if (this.god) force *= 0.2;
+    const r = p.shove(p.pos.x - from.pos.x, p.pos.z - from.pos.z, force, from.name);
+    if (r === 'fall') {
+      this.follow.addShake(0.9);
+      this.log(`${from.name} shoved you off your feet at ${Math.round(p.altitude).toLocaleString()} m.`);
+    } else {
+      this.follow.addShake(r === 'held' ? 0.15 : 0.35);
+    }
+  }
+
+  /** Anyone sliding after a shove: real-time physics, so a fall plays out on screen. */
+  private updateFalls(dt: number) {
+    const p = this.player;
+    for (const n of this.world.npcs) {
+      if (!n.fall) continue;
+      const by = n.fall.by, dist0 = n.fall.distance;
+      const r = n.updateFall(this.world, Math.min(dt, 0.05));
+      if (r === 'sliding') continue;
+      const near = n.pos.distanceTo(p.pos) < 300;
+      const metres = Math.round(Math.max(dist0, 1));
+      const blame = by === 'You' ? ' after you shoved them' : by ? ` after ${by} shoved them` : '';
+      if (r === 'dead') {
+        n.deathReported = true;
+        this.log(`${n.name} (${n.team}) fell ${metres} m to their death${blame}.`);
+        this.radio('Base Camp', `${n.name} has fallen near ${Math.round(n.altitude).toLocaleString()} m. No movement.`, 'alert');
+        if (near) p.showAlert(`${n.name} is gone.`, 3);
+      } else {
+        n.stunnedUntil = this.clock.time + (r === 'arrested' ? 90 : 150) * 1000;
+        n.pose = 'sit';
+        if (near) {
+          this.log(`${n.name} ${r === 'arrested' ? 'self-arrested' : 'slid to a stop'} after ${metres} m${blame}.`);
+          if (this.rng.chance(0.7)) this.radio(n.name, r === 'arrested' ? 'Axe in… axe in… I\'m OK. You maniac!' : 'I\'m alive. No thanks to you.', 'warn');
+        }
+      }
+    }
+  }
 
   private helpNpc(n: Npc) {
     const g = this.player.gear;
@@ -558,6 +701,10 @@ export class Expedition {
 
   private checkEnd(dt: number) {
     const p = this.player, L = this.ctx.layout;
+    if (this.race && !p.dead && this.race.started() && p.mode !== 'slip' && crossed(this.race.course, p.s)) {
+      this.endRace();
+      return;
+    }
     if (p.dead) {
       if (this.deathTimer < 0) {
         this.deathTimer = 3.5;
@@ -575,6 +722,7 @@ export class Expedition {
       }
       return;
     }
+    if (this.race) return;
     if (p.summited && p.s < L.landmarks.c4.s + 40) {
       this.ending = {
         kind: 'summit',
@@ -592,8 +740,37 @@ export class Expedition {
     }
   }
 
+  private endRace() {
+    const race = this.race!, now = this.clock.time;
+    const place = race.finishPlayer(now);
+    const n = race.racers.length + 1;
+    const t = raceClock(race.elapsed(now));
+    const table = race.table(this.player.s);
+    const winner = table[0];
+    const c = race.course;
+    const to = c.to === 'summit' ? 'the summit' : this.ctx.layout.landmarks[c.to].name;
+    this.log(`Crossed the line at ${to}: ${ordinal(place)} of ${n} in ${t}.`);
+    const behind = place === 1 ? '' : ` ${winner.name} won in ${raceClock(winner.finishedAt! - race.startAt)}.`;
+    const rows = table.map((e) => `${e.place}. ${e.name}: ${e.finishedAt !== null ? raceClock(e.finishedAt - race.startAt) : e.out ?? `still racing, ${Math.round(e.progress * 100)}% of the way`}`).join('\n');
+    this.ending = {
+      kind: 'race',
+      title: place === 1 ? `You won the race to ${to}!` : `You finished ${ordinal(place)} of ${n}`,
+      text: `Your time: ${t}.${behind}\n\n${rows}`,
+    };
+    this.clearSave();
+  }
+
   callOff() {
     if (this.calledOff) return;
+    if (this.race) {
+      this.calledOff = true;
+      const race = this.race;
+      race.player.out = 'retired';
+      this.log(`Retired from the race at ${Math.round(this.player.altitude).toLocaleString()} m.`);
+      const rows = race.table(this.player.s).map((e) => `${e.place}. ${e.name}: ${e.finishedAt !== null ? raceClock(e.finishedAt - race.startAt) : e.out ?? `still racing, ${Math.round(e.progress * 100)}% of the way`}`).join('\n');
+      this.ending = { kind: 'retreat', title: 'You retired from the race', text: `Standings when you stepped aside:\n\n${rows}` };
+      return;
+    }
     this.calledOff = true;
     this.flags.descentOrdered = true;
     this.log(`Called off the expedition at ${Math.round(this.player.altitude).toLocaleString()} m.`);
@@ -900,6 +1077,10 @@ export class Expedition {
     if (this.director.doctor.pos.distanceTo(p.pos) < 6) return '[E] Talk to the doctor';
     const casualty = this.world.npcs.find((n) => n.needsHelp && !n.dead && n.pos.distanceTo(p.pos) < 5);
     if (casualty) return `[E] Help ${casualty.name}`;
+    if (this.race?.started() && p.standing) {
+      const t = this.shoveTarget();
+      if (t) return `[F] Shove ${t.name}`;
+    }
     if (!p.clipped && p.canClip(this.world.ropeFixedTo) && p.hit.distance < 3) return '[E] Clip into the fixed line';
     const camp = this.campHere();
     if (camp) return `[C] Enter your tent at ${camp.name}`;
@@ -927,6 +1108,11 @@ export class Expedition {
       'Frostbite': ph.frostbiteFeet > 0.6 || ph.frostbiteHands > 0.6 ? 'Severe: amputation likely' : ph.frostbiteFeet > 0.25 || ph.frostbiteHands > 0.25 ? 'Moderate' : ph.frostbiteFeet + ph.frostbiteHands > 0.02 ? 'Frostnip' : 'None',
       'Others who summited': `${this.world.npcs.filter((n) => n.summited).length}`,
       'Others who died': `${this.world.npcs.filter((n) => n.dead).length}`,
+      ...(this.race ? {
+        'Race time': raceClock(this.race.elapsed(this.race.player.finishedAt ?? this.clock.time)),
+        'Climbers you shoved': `${this.race.shovesByPlayer}`,
+        'Knocked off their feet': `${this.race.knockedDownByPlayer}`,
+      } : {}),
     };
   }
 
@@ -974,7 +1160,7 @@ export class Expedition {
   }
 
   save() {
-    if (this.ending || this.player.dead) return;
+    if (this.ending || this.player.dead || this.race) return;
     this.lastSave = performance.now();
     try {
       localStorage.setItem(SAVE_KEY, JSON.stringify(this.serialize()));

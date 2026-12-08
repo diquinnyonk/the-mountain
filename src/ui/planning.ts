@@ -4,6 +4,7 @@ import type { DaySummary } from '../weather/model';
 import { describe } from '../weather/openmeteo';
 import { DAY, localMidnightUtc } from '../core/clock';
 import { seasonFor } from '../ai/director';
+import { raceFinish, raceStart, type RaceDir, type RaceLength, type RaceSettings } from '../race';
 
 export type StartCamp = 'bc' | 'c1' | 'c2' | 'c3' | 'c4' | 'summit';
 
@@ -15,6 +16,8 @@ export interface ExpeditionSettings {
   sherpa: boolean;
   o2Stash: number;
   speed: number;
+  /** Race mode: rivals, a start line and a finish. Absent for a normal expedition. */
+  race?: RaceSettings | null;
 }
 
 export const EXPEDITION_DAYS = 40;
@@ -29,6 +32,9 @@ export class PlanningScreen {
   private o2 = segmented('plan-o2');
   private speed = segmented('plan-speed');
   private start = segmented('plan-start', (v) => this.updateStart(v));
+  private race = segmented('plan-race', () => this.updateRace());
+  private raceLength = segmented('plan-race-length', () => this.updateRace());
+  private rivals = segmented('plan-rivals', () => this.updateRace());
   private token = 0;
   onStart?: (s: ExpeditionSettings, w: WeatherLoad) => void;
 
@@ -58,6 +64,7 @@ export class PlanningScreen {
       if (this.weather) this.onStart?.(this.settings(), this.weather);
     });
     this.updateStyleHint();
+    this.updateRace();
   }
 
   settings(): ExpeditionSettings {
@@ -67,11 +74,36 @@ export class PlanningScreen {
       sherpa: this.sherpa() === 'yes',
       o2Stash: Number(this.o2()),
       speed: Number(this.speed()),
-      startCamp: this.start() as StartCamp,
+      startCamp: this.raceSettings() ? raceStart(this.start() as StartCamp, this.race() as RaceDir) as StartCamp : this.start() as StartCamp,
+      race: this.raceSettings(),
     };
   }
 
+  private raceSettings(): RaceSettings | null {
+    const r = this.race();
+    if (r === 'off') return null;
+    return { dir: r as RaceDir, length: this.raceLength() as RaceLength, rivals: Number(this.rivals()) };
+  }
+
+  private updateRace() {
+    const r = this.raceSettings();
+    $('plan-race-opts').hidden = !r;
+    if (!r) {
+      $('plan-race-hint').textContent = 'A normal expedition: weeks on the mountain, at your own pace.';
+      this.updateStart(this.start());
+      return;
+    }
+    const names: Record<string, string> = { bc: 'Base Camp', c1: 'Camp 1', c2: 'Camp 2', c3: 'Camp 3', c4: 'the South Col', summit: 'the summit' };
+    const from = raceStart(this.start() as StartCamp, r.dir);
+    const to = raceFinish(from, r.dir, r.length);
+    const moved = from !== this.start() ? ` (a race ${r.dir} can't start at ${names[this.start()]}, so you line up at ${names[from]})` : '';
+    $('plan-race-hint').textContent = `${r.rivals} rivals, ${r.dir === 'up' ? 'uphill' : 'downhill'} from ${names[from]} to ${names[to]}${moved}. ` +
+      'No camps, no rest days: first across the line wins. Press F to shove anyone in your way; on steep open ground they may fall. They can do it to you, too. Clip into the fixed lines to stay safe.';
+    $('btn-start').textContent = `Race to ${names[to]}`;
+  }
+
   private updateStart(v: string) {
+    if (this.raceSettings()) return this.updateRace();
     const names: Record<string, string> = { bc: 'Base Camp', c1: 'Camp 1', c2: 'Camp 2', c3: 'Camp 3', c4: 'the South Col', summit: 'the summit' };
     $('btn-start').textContent = `Start at ${names[v]}`;
     $('plan-start-hint').textContent = v === 'bc' ? 'The whole climb, from the foot of the Icefall.'

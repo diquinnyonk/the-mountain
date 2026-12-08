@@ -16,6 +16,22 @@ export interface Leg {
   departAt: number;
 }
 
+export interface NpcFall {
+  x: number;
+  z: number;
+  vx: number;
+  vz: number;
+  distance: number;
+  time: number;
+  /** Real seconds into the slide at which they get an axe in, or Infinity if they won't. */
+  arrestAt: number;
+  hint: number;
+  /** Who pushed them, for the journal. */
+  by: string;
+}
+
+export type FallUpdate = 'sliding' | 'arrested' | 'stopped' | 'dead';
+
 export interface NpcBlackboard {
   npc: Npc;
   world: World;
@@ -52,6 +68,13 @@ export class Npc {
   bt!: BehaviourTree<NpcBlackboard>;
   btAccum = 0;
   visible = true;
+  /** Sliding down the slope after a shove (real-time physics, the brain is switched off). */
+  fall: NpcFall | null = null;
+  /** Knocked off balance: stands still until this game time. */
+  stunnedUntil = 0;
+  /** Race mode: how ready they are to shove someone out of the way (0 to 1). */
+  aggression = 0;
+  lastShove = -Infinity;
 
   constructor(
     readonly id: string,
@@ -83,7 +106,73 @@ export class Npc {
     return p.ams > 0.7 || p.hape > 0.12 || p.hace > 0.08 || p.frostbiteFeet > 0.5 || p.exhaustion > 0.85;
   }
 
+  /** Is this climber clipped into a fixed line right now? (NPCs on ropes mostly are.) */
+  onFixedLine(world: World): boolean {
+    return this.s <= world.ropeFixedTo && world.layout.ropes.some((r) => inSpan(r, this.s));
+  }
+
+  /** Knocked over: start sliding with a push of `speed` m/s along (dx, dz). */
+  startFall(dx: number, dz: number, speed: number, arrestAt: number, by: string) {
+    const l = Math.hypot(dx, dz) || 1;
+    this.fall = { x: this.pos.x, z: this.pos.z, vx: (dx / l) * speed, vz: (dz / l) * speed, distance: 0, time: 0, arrestAt, hint: -1, by };
+    this.pose = 'lie';
+    this.speed = 0;
+    this.inTent = false;
+    this.activity = 'falling!';
+  }
+
+  /** Slide down the fall line for dt real seconds; like the player's slip, but the NPC decides when to self-arrest. */
+  updateFall(world: World, dt: number): FallUpdate {
+    const f = this.fall;
+    if (!f) return 'stopped';
+    const t = world.route.terrain;
+    const n = t.normalAt(f.x, f.z, { x: 0, y: 1, z: 0 });
+    const slopeRad = Math.acos(Math.min(1, n.y));
+    const slope = slopeRad * 57.3;
+    const g = 9.81 * Math.sin(slopeRad) * 0.75;
+    const hl = Math.hypot(n.x, n.z);
+    if (hl > 1e-6) {
+      f.vx += (n.x / hl) * g * dt;
+      f.vz += (n.z / hl) * g * dt;
+    }
+    // Snow drag, and much more of it on gentle ground.
+    const drag = slope < 20 ? 1.6 : 0.4;
+    const k = 1 - Math.min(1, drag * dt);
+    f.vx *= k;
+    f.vz *= k;
+    const speed = Math.hypot(f.vx, f.vz);
+    if (t.inBounds(f.x + f.vx * dt, f.z + f.vz * dt, 30)) {
+      f.x += f.vx * dt;
+      f.z += f.vz * dt;
+    }
+    f.distance += speed * dt;
+    f.time += dt;
+    const hit = world.route.closest(f.x, f.z, f.hint);
+    f.hint = hit.index;
+    this.s = Math.max(0, Math.min(world.route.length, hit.s));
+    this.lateral = this.targetLateral = hit.lateral;
+    this.pos.set(f.x, t.heightAt(f.x, f.z), f.z);
+    if (speed > 0.3) this.heading = Math.atan2(f.vx, f.vz);
+    if (f.distance > 45 && speed > 7) {
+      this.fall = null;
+      this.physiology.die('fall');
+      return 'dead';
+    }
+    if (f.time >= f.arrestAt && speed < 14) {
+      this.fall = null;
+      this.physiology.energy = Math.max(0, this.physiology.energy - 8 - f.distance * 0.3);
+      return 'arrested';
+    }
+    if (slope < 18 && speed < 2.5) {
+      this.fall = null;
+      this.physiology.energy = Math.max(0, this.physiology.energy - 10 - f.distance * 0.5);
+      return 'stopped';
+    }
+    return 'sliding';
+  }
+
   updatePosition(world: World) {
+    if (this.fall) return;
     world.route.offsetPoint(this.s, this.lateral, this.pos);
   }
 
@@ -92,6 +181,11 @@ export class Npc {
    * Waits behind slower climbers on single-file stretches.
    */
   moveToward(world: World, targetS: number, dt: number, speedMul = 1, matchSpeed?: number): boolean {
+    if (world.now < this.stunnedUntil) {
+      this.speed = 0;
+      this.activity = 'getting back up';
+      return false;
+    }
     const ds = targetS - this.s;
     if (Math.abs(ds) < 1) {
       this.speed = 0;

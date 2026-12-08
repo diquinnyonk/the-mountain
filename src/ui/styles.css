@@ -231,3 +231,21 @@ body.touch #dev-speed button { padding: 1px 6px; font-size: 9px; }
 .sponsor { margin: 16px 0 0; font-size: 12px; color: var(--muted); }
 .sponsor a { color: var(--accent); text-decoration: none; font-weight: 600; }
 .sponsor a:hover, .sponsor a:focus-visible { text-decoration: underline; }
+
+/* Race mode */
+#plan-race-opts { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+#end-text { white-space: pre-line; }
+#hud-race { position: absolute; left: 16px; top: 140px; width: 240px; font-size: 12px; }
+#hud-race .race-head { display: flex; justify-content: space-between; color: var(--muted); letter-spacing: .06em; }
+#hud-race .race-head b { color: var(--accent); }
+#hud-race .race-big { font-size: 28px; font-weight: 750; line-height: 1.1; display: flex; align-items: baseline; gap: 4px; }
+#hud-race .race-big small { font-size: 14px; color: var(--muted); font-weight: 500; }
+#hud-race .race-clock { margin-left: auto; font-size: 18px; font-weight: 600; }
+#hud-race .race-sub { color: var(--muted); margin-bottom: 4px; }
+#hud-race .race-row { display: grid; grid-template-columns: 18px 1fr auto; gap: 6px; padding: 1px 4px; border-radius: 4px; }
+#hud-race .race-row.me { background: rgba(255, 138, 42, .22); color: #ffd2ad; font-weight: 600; }
+#hud-race .race-row.out { color: var(--muted); text-decoration: line-through; }
+body.touch #hud-race { left: calc(10px + env(safe-area-inset-left, 0px)); top: calc(168px + env(safe-area-inset-top, 0px)); width: 170px; font-size: 10px; padding: 5px 8px; }
+body.touch #hud-race .race-big { font-size: 20px; }
+#touch .cluster { grid-template-areas: "pack action" "rest action" "push action" "shove action"; }
+#touch .cluster .shove { grid-area: shove; }
