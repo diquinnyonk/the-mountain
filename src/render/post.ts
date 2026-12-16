@@ -114,36 +114,82 @@ export class PostFX {
  * up: first ambient occlusion goes, then the whole post chain (render straight to screen).
  * The level reached is remembered for next time. An explicit ?gfx= turns this off.
  */
+/**
+ * The ladder slow machines climb down: render resolution goes first, in small steps that are
+ * hard to see, and whole effects only go once the picture is already a little soft.
+ * `level` is the effects level: 0 = everything, 1 = no ambient occlusion, 2 = no post-processing.
+ */
+export const QUALITY_LADDER: readonly { scale: number; level: number }[] = [
+  { scale: 1, level: 0 },
+  { scale: 0.9, level: 0 },
+  { scale: 0.8, level: 0 },
+  { scale: 0.71, level: 0 },
+  { scale: 0.71, level: 1 },
+  { scale: 0.63, level: 1 },
+  { scale: 0.55, level: 1 },
+  { scale: 0.63, level: 2 },
+  { scale: 0.5, level: 2 },
+];
+
+/**
+ * Watches the frame time and moves along QUALITY_LADDER: down after a couple of seconds of
+ * slow frames, back up only after a long run of fast ones, and more reluctantly each time it
+ * has had to come back down (so it settles instead of see-sawing). The step is remembered.
+ */
 export class AdaptiveQuality {
-  /** 0 = everything, 1 = no ambient occlusion, 2 = no post-processing. */
-  level = 0;
+  step = 0;
   private avg = 1 / 60;
   private slowFor = 0;
+  private fastFor = 0;
   private warmup = 6;
-  private static readonly KEY = 'the-mountain:gfx-level';
+  /** Seconds of fast frames needed before stepping up; grows when a step up does not hold. */
+  private upAfter = 8;
+  private lastUp = -1;
+  private static readonly KEY = 'the-mountain:gfx-step';
 
   constructor(readonly enabled: boolean) {
     if (!enabled) return;
     try {
-      this.level = Math.min(2, Math.max(0, Number(localStorage.getItem(AdaptiveQuality.KEY)) || 0));
+      const v = Number(localStorage.getItem(AdaptiveQuality.KEY)) || 0;
+      this.step = Math.min(QUALITY_LADDER.length - 1, Math.max(0, Math.floor(v)));
     } catch { /* storage unavailable */ }
   }
 
-  /** Feed the real (unclamped) frame time in seconds; returns true when the level changed. */
+  /** Effects level of the current step. */
+  get level() { return QUALITY_LADDER[this.step].level; }
+  /** Fraction of the full render resolution. */
+  get scale() { return QUALITY_LADDER[this.step].scale; }
+
+  /** Feed the real (unclamped) frame time in seconds; returns true when the step changed. */
   sample(realDt: number): boolean {
-    if (!this.enabled || this.level >= 2) return false;
+    if (!this.enabled) return false;
     // Ignore stalls (tab switches, loading) and the first seconds while shaders compile.
     if (realDt > 0.25) return false;
     if (this.warmup > 0) { this.warmup -= realDt; return false; }
     this.avg += (realDt - this.avg) * 0.05;
     this.slowFor = this.avg > 1 / 32 ? this.slowFor + realDt : Math.max(0, this.slowFor - realDt);
-    if (this.slowFor < 4) return false;
-    this.level++;
+    this.fastFor = this.avg < 1 / 50 ? this.fastFor + realDt : 0;
+    if (this.slowFor >= 2.5 && this.step < QUALITY_LADDER.length - 1) {
+      // Fell straight back after stepping up: wait longer before trying that again.
+      if (this.lastUp === this.step) this.upAfter = Math.min(120, this.upAfter * 2);
+      return this.move(1, 'slow');
+    }
+    if (this.fastFor >= this.upAfter && this.step > 0) {
+      this.lastUp = this.step - 1;
+      return this.move(-1, 'fast');
+    }
+    return false;
+  }
+
+  private move(d: number, why: string) {
+    this.step += d;
     this.slowFor = 0;
-    this.warmup = 3;
-    this.avg = 1 / 60;
-    try { localStorage.setItem(AdaptiveQuality.KEY, String(this.level)); } catch { /* storage unavailable */ }
-    console.info(`Graphics: frames slow, stepping down to level ${this.level} (${this.level === 1 ? 'no ambient occlusion' : 'no post-processing'})`);
+    this.fastFor = 0;
+    this.warmup = 2;
+    this.avg = d > 0 ? 1 / 40 : 1 / 45;
+    try { localStorage.setItem(AdaptiveQuality.KEY, String(this.step)); } catch { /* storage unavailable */ }
+    const fx = ['all effects', 'no ambient occlusion', 'no post-processing'][this.level];
+    console.info(`Graphics: frames ${why}, now ${Math.round(this.scale * 100)}% resolution, ${fx}`);
     return true;
   }
 }

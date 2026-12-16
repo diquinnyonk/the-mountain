@@ -5,6 +5,7 @@ import { Rng } from '../core/rng';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { tentParts } from './tent';
 import { fabricMaterial } from '../render/fabric';
+import { addWear, ropeWearColours } from '../render/wear';
 
 const PRAYER_COLOURS = [0x2a5bd7, 0xf2f2f2, 0xd62828, 0x2a9d47, 0xf4c20d];
 const TENT_COLOURS = [0xf4b400, 0xff7a1a, 0xd93025, 0x1a73e8, 0x34a853, 0xffd54f];
@@ -131,7 +132,8 @@ diffuseColor.a *= edge * (0.55 + 0.3 * print);`);
       }
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-      const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: colours[ri % colours.length] }));
+      geo.setAttribute('color', new THREE.BufferAttribute(ropeWearColours(colours[ri % colours.length], count, anchorEvery / spacing, `rope${ri}`), 3));
+      const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ vertexColors: true }));
       line.frustumCulled = false;
       this.group.add(line);
       this.ropeLines.push({ line, s0: span.s0, spacing, count });
@@ -140,7 +142,7 @@ diffuseColor.a *= edge * (0.55 + 0.3 * print);`);
       for (let s = span.s0; s < span.s1; s += anchorEvery) ss.push(s);
       const stake = new THREE.CylinderGeometry(0.03, 0.03, 1.1, 5);
       stake.translate(0, 0.45, 0);
-      const mesh = new THREE.InstancedMesh(stake, new THREE.MeshStandardMaterial({ color: 0x8a8f99, metalness: 0.6, roughness: 0.4 }), ss.length);
+      const mesh = new THREE.InstancedMesh(stake, addWear(new THREE.MeshStandardMaterial({ color: 0x8a8f99, metalness: 0.6, roughness: 0.4 }), { grime: 0.6, scratches: 0.5, scale: 0.4 }), ss.length);
       const m = new THREE.Matrix4();
       ss.forEach((s, k) => {
         this.route.pointAt(s, p);
@@ -203,7 +205,8 @@ diffuseColor.a *= edge * (0.55 + 0.3 * print);`);
     const rail = new THREE.BoxGeometry(0.05, 0.05, 1);
     const rung = new THREE.CylinderGeometry(0.015, 0.015, 0.45, 5);
     rung.rotateZ(Math.PI / 2);
-    const metal = new THREE.MeshStandardMaterial({ color: 0xc8ccd2, metalness: 0.8, roughness: 0.35 });
+    // Aluminium ladders: years of crampon scratches and dirt in the rungs.
+    const metal = addWear(new THREE.MeshStandardMaterial({ color: 0xc8ccd2, metalness: 0.8, roughness: 0.35 }), { grime: 0.7, scratches: 0.9, scale: 0.5 });
     for (const lad of this.layout.ladders) {
       this.route.pointAt(lad.s, p);
       this.route.tangentAt(lad.s, t);
@@ -370,9 +373,10 @@ diffuseColor.a *= edge * (0.55 + 0.3 * print);`);
       this.group.add(mesh);
       return mesh;
     };
-    inst(parts.fly, fabricMaterial(0xffffff, 'ripstop', { side: THREE.DoubleSide }), (i) => placements[i].c);
-    inst(parts.poles, new THREE.MeshStandardMaterial({ color: 0x3a3d42, roughness: 0.4, metalness: 0.6 }));
-    inst(parts.door, new THREE.MeshStandardMaterial({ color: 0x23262b, roughness: 0.8, side: THREE.DoubleSide }));
+    // Tents that have stood through a season: sun-faded, grimy low down, scuffed poles.
+    inst(parts.fly, addWear(fabricMaterial(0xffffff, 'ripstop', { side: THREE.DoubleSide }), { grime: 0.4, scratches: 0, fade: 0.3, scale: 1.2 }), (i) => placements[i].c);
+    inst(parts.poles, addWear(new THREE.MeshStandardMaterial({ color: 0x3a3d42, roughness: 0.4, metalness: 0.6 }), { grime: 0.3, scratches: 0.6, scale: 0.4 }));
+    inst(parts.door, addWear(new THREE.MeshStandardMaterial({ color: 0x23262b, roughness: 0.8, side: THREE.DoubleSide }), { grime: 0.5, scratches: 0, fade: 0.2, scale: 0.8 }));
     inst(parts.drift, new THREE.MeshStandardMaterial({ color: 0xe8edf3, roughness: 0.95 }));
     const lines = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(guyPts), new THREE.LineBasicMaterial({ color: 0xd8c27a }));
     this.group.add(lines);
@@ -503,7 +507,7 @@ diffuseColor.a *= edge * (0.55 + 0.3 * print);`);
     }
 
     // Poles on the top carrying strings of flags that run down onto the snow and lie along it.
-    const poleMat = new THREE.MeshStandardMaterial({ color: 0x9aa3ad, metalness: 0.6, roughness: 0.4 });
+    const poleMat = addWear(new THREE.MeshStandardMaterial({ color: 0x9aa3ad, metalness: 0.6, roughness: 0.4 }), { grime: 0.4, scratches: 0.5, scale: 0.4 });
     const poles: THREE.Vector3[] = [];
     for (let k = 0; k < 3; k++) {
       const a = (k / 3) * Math.PI * 2 + 0.4;

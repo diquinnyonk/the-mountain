@@ -8,6 +8,7 @@ import { MeshWorkerPool } from './wasm/meshPool';
 // Inlined into the main bundle, so the single-file artifact has its workers too.
 import MeshWorker from './wasm/meshWorker?worker&inline';
 import { initTerrainSun, terrainSunUniforms } from './render/terrainSun';
+import { installHaze } from './render/haze';
 import { PostFX, pickQuality, qualityForced, AdaptiveQuality } from './render/post';
 import { Features } from './world/features';
 import { SkySystem } from './world/sky';
@@ -78,12 +79,16 @@ export class Game {
   /** Post-processing on high quality; null renders straight to the screen. */
   private post: PostFX | null = null;
   private adaptive: AdaptiveQuality = new AdaptiveQuality(false);
+  private basePixelRatio = 1;
+  private cloudSteps = 40;
 
   constructor(canvas: HTMLCanvasElement) {
+    installHaze();
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     const touch = isTouchDevice();
     // Phones and tablets get a lighter renderer.
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, touch ? 1.25 : 1.75));
+    this.basePixelRatio = Math.min(devicePixelRatio, touch ? 1.25 : 1.75);
+    this.renderer.setPixelRatio(this.basePixelRatio);
     if (touch) this.sky.sun.shadow.mapSize.set(1024, 1024);
     this.renderer.setSize(innerWidth, innerHeight, false);
     this.renderer.shadowMap.enabled = true;
@@ -98,10 +103,10 @@ export class Game {
     if (pickQuality(touch) === 'high') {
       this.post = new PostFX(this.renderer, this.scene, this.camera);
       this.sky.attachEnvironment(this.renderer, this.scene);
-      this.sky.attachVolumetricClouds(touch ? 24 : 40);
+      this.cloudSteps = touch ? 24 : 40;
+      this.sky.attachVolumetricClouds(this.cloudSteps);
       this.adaptive = new AdaptiveQuality(!qualityForced());
-      if (this.adaptive.level >= 2) this.post = null;
-      if (this.adaptive.level >= 1) this.sky.clouds?.setSteps(this.adaptive.level >= 2 ? 16 : 24);
+      this.applyQuality();
     }
     this.input = new Input(canvas);
     this.touch = touch ? new TouchControls(this.input, canvas) : null;
@@ -533,18 +538,27 @@ export class Game {
       }
     }
     this.debug.update();
-    if (this.adaptive.sample(realDt)) {
-      if (this.adaptive.level >= 2) this.post = null;
-      // A slow frame takes fewer steps through the cloud before it gives up anything else.
-      this.sky.clouds?.setSteps(this.adaptive.level >= 2 ? 16 : 24);
-    }
-    if (this.post) {
+    if (this.adaptive.sample(realDt)) this.applyQuality();
+    this.sky.clouds?.prerender(this.renderer, this.camera);
+    if (this.post && this.adaptive.level < 2) {
       this.post.ambientOcclusion = !!exp && this.adaptive.level < 1;
       this.post.render(dt);
     }
     else this.renderer.render(this.scene, this.camera);
     input.endFrame();
   };
+
+  /** Render scale and effects for the adaptive quality step. */
+  private applyQuality() {
+    const q = this.adaptive;
+    this.renderer.setPixelRatio(this.basePixelRatio * q.scale);
+    this.renderer.setSize(innerWidth, innerHeight, false);
+    this.post?.setSize(innerWidth, innerHeight);
+    this.snow.setViewport(this.renderer.domElement.height, this.camera.fov);
+    this.sky.stars.setPixelRatio(this.renderer.getPixelRatio());
+    // Cloud march steps follow the step: a slow frame takes fewer before it gives up anything else.
+    this.sky.clouds?.setSteps(q.step === 0 ? this.cloudSteps : q.level >= 2 ? 16 : 24);
+  }
 
   private debugActions() {
     return {

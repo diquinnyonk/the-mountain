@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { fabricMaterial, type FabricKind } from '../render/fabric';
+import { addWear } from '../render/wear';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
@@ -289,13 +290,14 @@ export class ClimberModel {
     const black = mat(0x1c1d21, 0.8);
     const sole = mat(0x2a2b2f, 0.9);
     const bootYellow = mat(0xf2b705, 0.45);
-    const metal = mat(0xaab0b8, 0.35, 0.8);
+    const metal = addWear(mat(0xaab0b8, 0.35, 0.8), { grime: 0.35, scratches: 0.6, scale: 0.25 });
     const fur = mat(0x5f554b, 1);
     const skin = mat(0x7d5540, 0.8);
     const lens = mat(0x2a3d55, 0.08, 0.4);
-    const helmet = mat(look.helmet, 0.35);
-    const packM = fab(look.pack, 'cordura');
-    const orange = mat(0xe8711e, 0.4, 0.2);
+    const helmet = addWear(mat(look.helmet, 0.35), { grime: 0.25, scratches: 0.45, scale: 0.3 });
+    const packM = addWear(fab(look.pack, 'cordura'), { grime: 0.6, scratches: 0, fade: 0.2, scale: 0.5 });
+    // Oxygen bottles: painted steel, chipped and scuffed from being dragged over rock.
+    const orange = addWear(mat(0xe8711e, 0.4, 0.2), { grime: 0.35, scratches: 0.5, chips: 0.7, scale: 0.3 });
     const harness = mat(0x2b4a7a, 0.7);
     this.lampMat = mat(0x333333, 0.3);
 
