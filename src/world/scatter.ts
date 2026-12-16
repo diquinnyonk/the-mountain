@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { Terrain } from './heightmap';
 import { Rng } from '../core/rng';
+import { rockGeometry, rockSurface } from '../render/rock';
 
 const CELL = 64;
 const RADIUS = 330;
@@ -9,7 +10,11 @@ const MAX = 5000;
 interface Rock {
   m: THREE.Matrix4;
   c: THREE.Color;
+  /** Which of the shape variants. */
+  v: number;
 }
+
+const VARIANTS = 3;
 
 /**
  * Boulders and rock outcrops near the climber: thick on the Khumbu moraine,
@@ -18,23 +23,29 @@ interface Rock {
  * and kept off the trail.
  */
 export class RockScatter {
-  readonly mesh: THREE.InstancedMesh;
+  /** Holds one instanced mesh per rock shape. */
+  readonly mesh = new THREE.Group();
+  private meshes: THREE.InstancedMesh[] = [];
   private cells = new Map<string, Rock[]>();
   private visible = new Set<string>();
   private pending: [number, number][] = [];
   private dirty = false;
 
   constructor(private terrain: Terrain) {
-    const geo = new THREE.DodecahedronGeometry(1, 0);
-    const p = geo.getAttribute('position');
-    // Flatten and skew the base shape so instances read as broken rock, not dice.
-    for (let i = 0; i < p.count; i++) p.setXYZ(i, p.getX(i) * 1.15, p.getY(i) * 0.7, p.getZ(i) * 0.9 + p.getY(i) * 0.2);
-    geo.computeVertexNormals();
-    this.mesh = new THREE.InstancedMesh(geo, new THREE.MeshStandardMaterial({ roughness: 0.95, flatShading: true }), MAX);
-    this.mesh.count = 0;
-    this.mesh.castShadow = true;
-    this.mesh.receiveShadow = true;
-    this.mesh.frustumCulled = false;
+    // Broken rock in a few shapes, all sharing one material.
+    const mat = rockSurface(new THREE.MeshStandardMaterial({ roughness: 0.95, flatShading: true }));
+    for (let v = 0; v < VARIANTS; v++) {
+      const geo = rockGeometry(`scatter${v}`, 1, 5 + v);
+      // Flatten and skew the base shape so instances read as broken rock, not dice.
+      geo.scale(1.15, 0.8, 0.95);
+      const m = new THREE.InstancedMesh(geo, mat, MAX);
+      m.count = 0;
+      m.castShadow = true;
+      m.receiveShadow = true;
+      m.frustumCulled = false;
+      this.meshes.push(m);
+      this.mesh.add(m);
+    }
   }
 
   update(focus: THREE.Vector3) {
@@ -66,18 +77,21 @@ export class RockScatter {
 
   private rebuild() {
     this.dirty = false;
-    let k = 0;
+    const k = this.meshes.map(() => 0);
     for (const key of this.visible) {
       for (const r of this.cells.get(key) ?? []) {
-        if (k >= MAX) break;
-        this.mesh.setMatrixAt(k, r.m);
-        this.mesh.setColorAt(k, r.c);
-        k++;
+        const m = this.meshes[r.v];
+        if (k[r.v] >= MAX) continue;
+        m.setMatrixAt(k[r.v], r.m);
+        m.setColorAt(k[r.v], r.c);
+        k[r.v]++;
       }
     }
-    this.mesh.count = k;
-    this.mesh.instanceMatrix.needsUpdate = true;
-    if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
+    this.meshes.forEach((m, v) => {
+      m.count = k[v];
+      m.instanceMatrix.needsUpdate = true;
+      if (m.instanceColor) m.instanceColor.needsUpdate = true;
+    });
     // Drop cells far behind to bound memory.
     if (this.cells.size > 600) for (const key of this.cells.keys()) if (!this.visible.has(key)) this.cells.delete(key);
   }
@@ -114,7 +128,7 @@ export class RockScatter {
       const c = new THREE.Color().setHSL(rng.range(0.06, 0.1), rng.range(0.05, 0.18), rng.range(0.2, 0.34));
       // The Yellow Band's limestone.
       if (y > 7400 && y < 7700) c.offsetHSL(0.02, 0.15, 0.1);
-      out.push({ m: new THREE.Matrix4().compose(pos, q, s), c });
+      out.push({ m: new THREE.Matrix4().compose(pos, q, s), c, v: rng.int(0, VARIANTS - 1) });
     }
     return out;
   }

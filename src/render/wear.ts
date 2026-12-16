@@ -25,7 +25,8 @@ export interface WearOptions {
 const SIZE = 256;
 let shared: THREE.DataTexture | null = null;
 
-function wearTexture(): THREE.DataTexture {
+/** The shared grain texture: R = grime noise, G = scratches, B = chips. */
+export function wearTexture(): THREE.DataTexture {
   if (shared) return shared;
   const rng = new Rng('wear');
   const n = SIZE * SIZE;

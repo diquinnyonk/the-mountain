@@ -5,7 +5,9 @@ import { Rng } from '../core/rng';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { tentParts } from './tent';
 import { fabricMaterial } from '../render/fabric';
-import { addWear, ropeWearColours } from '../render/wear';
+import { addWear, ropeWearColours, wearTexture } from '../render/wear';
+import { haze } from '../render/haze';
+import { rockGeometry, rockSurface } from '../render/rock';
 
 const PRAYER_COLOURS = [0x2a5bd7, 0xf2f2f2, 0xd62828, 0x2a9d47, 0xf4c20d];
 const TENT_COLOURS = [0xf4b400, 0xff7a1a, 0xd93025, 0x1a73e8, 0x34a853, 0xffd54f];
@@ -278,22 +280,55 @@ diffuseColor.a *= edge * (0.55 + 0.3 * print);`);
     // Anything facing up holds snow.
     const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.3, metalness: 0, flatShading: true });
     mat.onBeforeCompile = (sh) => {
+      sh.uniforms.uGrain = { value: wearTexture() };
+      sh.uniforms.uSunDirI = { value: haze.dir };
+      sh.uniforms.uSunI = { value: haze.sun };
       sh.vertexShader = sh.vertexShader
         .replace('#include <common>', '#include <common>\nvarying vec3 vSeracW;')
         .replace('#include <project_vertex>', '#include <project_vertex>\nvSeracW = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;');
       sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', '#include <common>\nvarying vec3 vSeracW;')
+        .replace('#include <common>', `#include <common>
+uniform sampler2D uGrain;
+uniform vec3 uSunDirI, uSunI;
+varying vec3 vSeracW;
+float seracUp;
+vec3 seracIce;`)
         .replace('#include <color_fragment>', `#include <color_fragment>
 {
-  vec3 fn = normalize(cross(dFdx(vSeracW), dFdy(vSeracW)));
-  float up = smoothstep(0.45, 0.75, fn.y);
-  float layer = sin(vSeracW.y * 2.1 + sin(vSeracW.x * 0.3 + vSeracW.z * 0.2) * 1.5) * 0.5 + 0.5;
-  vec3 ice = mix(vec3(0.52, 0.74, 0.88), vec3(0.72, 0.86, 0.95), layer);
+  // Facet normal from view-space position (small numbers near the camera; world
+  // coordinates here are thousands of metres and their derivatives are noisy), turned to world.
+  vec3 fn = normalize((vec4(normalize(cross(dFdx(vViewPosition), dFdy(vViewPosition))), 0.0) * viewMatrix).xyz);
+  // Two wall projections blended by the facet's facing (a projection along the facet
+  // normal multiplies tiny normal jitter by large world coordinates and sparkles).
+  float wx = clamp(abs(fn.x) / (abs(fn.x) + abs(fn.z) + 1e-4), 0.0, 1.0);
+  wx = smoothstep(0.3, 0.7, wx);
+  #define WALL(s, o) mix(texture2D(uGrain, vSeracW.xy / (s) + (o)), texture2D(uGrain, vSeracW.zy / (s) + (o) + 0.5), wx)
+  float n1 = WALL(vec2(16.0, 24.0), 0.0).r;
+  float n2 = WALL(vec2(7.0), 0.0).r;
+  // Annual layers: thin, uneven, low contrast; bent by the flow of the glacier.
+  float layer = smoothstep(0.55, 0.95, sin(vSeracW.y * 1.7 + n1 * 7.0) * 0.5 + 0.5) * (0.5 + n2);
+  // Vertical fractures: ridges of noise stretched up the wall, deepest blue inside.
+  float fr = WALL(vec2(5.0, 40.0), 0.4).r;
+  float frac = smoothstep(0.9, 0.98, 1.0 - abs(fr * 2.0 - 1.0)) * smoothstep(0.3, 0.6, n1);
+  vec3 ice = mix(vec3(0.3, 0.56, 0.79), vec3(0.6, 0.79, 0.92), n1 * 0.7 + n2 * 0.3);
+  ice = mix(ice, vec3(0.86, 0.92, 0.97), layer * 0.35);
+  ice = mix(ice, vec3(0.16, 0.4, 0.62), frac * 0.75);
   float low = 1.0 - clamp((vSeracW.y - floor(vSeracW.y / 40.0) * 40.0) / 6.0, 0.0, 1.0);
-  ice *= 1.0 - 0.15 * low;
-  diffuseColor.rgb *= mix(ice, vec3(0.92, 0.95, 0.98), up);
+  ice *= 1.0 - 0.2 * low;
+  seracIce = ice;
+  // Snow on anything facing up, its edge broken and drifted.
+  seracUp = smoothstep(0.4, 0.7, fn.y + (n2 - 0.5) * 0.35);
+  diffuseColor.rgb *= mix(ice, vec3(0.92, 0.95, 0.98), seracUp);
 }`)
-        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(0.18, 0.85, smoothstep(0.45, 0.75, normalize(cross(dFdx(vSeracW), dFdy(vSeracW))).y));');
+        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(0.16, 0.85, seracUp);')
+        .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+{
+  // Light through the ice: looking toward the sun, thin walls glow blue-green.
+  vec3 vd = normalize(vViewPosition);
+  vec3 sd = normalize((viewMatrix * vec4(uSunDirI, 0.0)).xyz);
+  float through = pow(max(dot(vd, sd), 0.0), 3.0);
+  totalEmissiveRadiance += seracIce * vec3(0.7, 1.0, 1.0) * uSunI * through * (1.0 - seracUp) * 1.6;
+}`);
     };
     mat.customProgramCacheKey = () => 'serac';
     const placements: THREE.Matrix4[] = [];
@@ -434,9 +469,10 @@ diffuseColor.a *= edge * (0.55 + 0.3 * print);`);
     // Southwest Face (west) side of the crest, and a few loose ones below.
     const hs = this.layout.landmarks.hillaryStep;
     const p = new THREE.Vector3(), t = new THREE.Vector3();
-    const rock = new THREE.MeshStandardMaterial({ color: 0x625b54, roughness: 0.95, flatShading: true });
-    const geo = new THREE.DodecahedronGeometry(1, 0);
+    const rock = rockSurface(new THREE.MeshStandardMaterial({ color: 0x625b54, roughness: 0.95, flatShading: true }));
+    const geos = [0, 1, 2].map((v) => rockGeometry(`hillary${v}`, 2, 7));
     for (let k = 0; k < 14; k++) {
+      const geo = geos[k % geos.length];
       const s = hs.s + this.rng.range(-14, 6);
       this.route.pointAt(s, p);
       this.route.tangentAt(s, t);
@@ -446,7 +482,7 @@ diffuseColor.a *= edge * (0.55 + 0.3 * print);`);
       const r = new THREE.Mesh(geo, rock);
       r.scale.set(size, size * this.rng.range(0.8, 1.5), size);
       r.position.set(x, this.ground(x, z) + size * 0.4, z);
-      r.rotation.set(this.rng.next(), this.rng.next() * 6, this.rng.next());
+      r.rotation.set((this.rng.next() - 0.5) * 0.6, this.rng.next() * 6, (this.rng.next() - 0.5) * 0.6);
       r.castShadow = true;
       this.group.add(r);
     }

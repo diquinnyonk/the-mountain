@@ -39,3 +39,21 @@ describe('rope wear', () => {
     expect(atAnchor).toBeLessThan(between);
   });
 });
+
+describe('broken rock', async () => {
+  const { rockGeometry } = await import('../src/render/rock');
+  it('is a closed, deterministic shape with a flat base and no wild vertices', () => {
+    const a = rockGeometry('t', 1, 6), b = rockGeometry('t', 1, 6);
+    const pa = a.getAttribute('position'), pb = b.getAttribute('position');
+    expect(pa.count % 3).toBe(0);
+    expect(Array.from(pa.array as Float32Array)).toEqual(Array.from(pb.array as Float32Array));
+    let minY = Infinity, maxR = 0, onBase = 0;
+    for (let i = 0; i < pa.count; i++) minY = Math.min(minY, pa.getY(i));
+    for (let i = 0; i < pa.count; i++) {
+      maxR = Math.max(maxR, Math.hypot(pa.getX(i), pa.getY(i), pa.getZ(i)));
+      if (pa.getY(i) < minY + 1e-4) onBase++;
+    }
+    expect(maxR).toBeLessThan(1.5);
+    expect(onBase).toBeGreaterThan(6);
+  });
+});
