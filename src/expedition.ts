@@ -27,6 +27,7 @@ import { clamp, lerp } from './core/mathx';
 import { RaceDirector } from './ai/raceDirector';
 import { shoveComplaint, shoveNpc } from './ai/shove';
 import { ordinal, raceClock, raceCourse, crossed, type RaceCourse } from './race';
+import { SnowSpray } from './world/spray';
 
 export interface JournalEntry {
   time: number;
@@ -89,6 +90,9 @@ export class Expedition {
   private velocityS = 0;
   private lastRopeDraw = -1;
   private ghost: ClimberModel;
+  /** Powder thrown up by falls. */
+  private spray = new SnowSpray();
+  private sprayLight = new THREE.Color();
   private ghostLife = 0;
   private hallucinationLogged = false;
   private rng: Rng;
@@ -224,6 +228,7 @@ export class Expedition {
     this.ghost.setGhost(0);
     this.ghost.root.visible = false;
     scene.add(this.ghost.root);
+    scene.add(this.spray.points);
     this.follow = new FollowCamera(ctx.camera, ctx.terrain);
     this.follow.yaw = this.player.heading;
 
@@ -371,6 +376,7 @@ export class Expedition {
     this.prevS = p.s;
 
     this.handleEvents();
+    this.fallEffects(dt, daylight, w.windKmh, w.windDirDeg);
     this.trackProgress();
     this.updateHallucinations(dt);
     this.checkEnd(dt);
@@ -542,7 +548,7 @@ export class Expedition {
     const p = this.player;
     for (const n of this.world.npcs) {
       if (!n.fall) continue;
-      const by = n.fall.by, dist0 = n.fall.distance;
+      const by = n.fall.by, dist0 = n.fall.slide.distance;
       const r = n.updateFall(this.world, Math.min(dt, 0.05));
       if (r === 'sliding') continue;
       const near = n.pos.distanceTo(p.pos) < 300;
@@ -614,14 +620,60 @@ export class Expedition {
     }));
   }
 
+  /**
+   * How a fall looks, sounds and feels: the camera chases it, snow sprays from under a sliding
+   * body and bursts where it lands, and the slide hisses louder the faster it goes.
+   */
+  private fallEffects(dt: number, daylight: number, windKmh: number, windDirDeg: number) {
+    const p = this.player, f = p.fall;
+    this.follow.setFall(f);
+    this.ctx.audio.setSlide(f ? f.speed : 0, f?.airborne ?? false, f?.kind === 'arrest');
+    const spray = this.spray;
+    // Powder is lit like the snow it came from.
+    spray.setLight(this.sprayLight.setRGB(0.95, 0.97, 1).multiplyScalar(0.12 + 1.9 * daylight));
+    const plume = (x: number, y: number, z: number, vx: number, vz: number, speed: number, braking: boolean) => {
+      if (speed < 1.5) return;
+      const n = Math.min(10, speed * dt * (braking ? 10 : 5) + Math.random());
+      // Thrown out to both sides and up from under the body (a bow wave), carried a little
+      // along with it; a braking axe sprays more, and lower.
+      const hv = Math.hypot(vx, vz) || 1, sx = -vz / hv, sz = vx / hv;
+      for (let k = 0; k < Math.floor(n); k++) {
+        const side = (k % 2 ? 1 : -1) * (0.6 + speed * 0.08);
+        spray.emit(x, y + 0.1, z, vx * 0.35 + sx * side, braking ? 0.5 : 0.8 + speed * 0.05, vz * 0.35 + sz * side, 1, 0.4 + speed * 0.03, braking ? 0.15 : 0.22);
+      }
+    };
+    if (f && !f.airborne) {
+      const v = p.slideVelocity;
+      plume(p.pos.x, p.pos.y, p.pos.z, v.x, v.z, f.speed, f.kind === 'arrest');
+    }
+    const cam = this.ctx.camera.position;
+    for (const n of this.world.npcs) {
+      const nf = n.fall;
+      if (!nf || nf.slide.airborne || n.pos.distanceTo(cam) > 200) continue;
+      plume(n.pos.x, n.pos.y, n.pos.z, nf.slide.vx, nf.slide.vz, nf.slide.speed, nf.braking);
+    }
+    const a = (windDirDeg * Math.PI) / 180, wv = (windKmh / 3.6) * 0.3;
+    spray.update(dt, -Math.sin(a) * wv, Math.cos(a) * wv);
+  }
+
   private handleEvents() {
     const p = this.player, audio = this.ctx.audio;
     for (const e of p.events) {
+      if (e.startsWith('impact:')) {
+        const hit = Number(e.slice(7));
+        audio.impact(hit);
+        this.follow.addShake(Math.min(1, hit / 9));
+        this.spray.emit(p.pos.x, p.pos.y, p.pos.z, 0, 1.5, 0, Math.min(80, Math.round(hit * 5)), 1 + hit * 0.25, 0.4);
+        continue;
+      }
       switch (e) {
+        case 'airborne': audio.gasp(); break;
+        case 'axeLost': audio.gasp(); this.log('Lost the ice axe in a fall.'); break;
+        case 'slideStop': this.log(`Slid to a stop at ${Math.round(p.altitude)} m.`); break;
         case 'cough': audio.cough(); break;
         case 'clip': case 'unclip': audio.clip(); break;
         case 'stumble': this.follow.addShake(0.4); this.model.flinch(); break;
-        case 'slip': this.follow.addShake(0.8); this.model.flinch(); this.log(`Slipped at ${Math.round(p.altitude)} m.`); break;
+        case 'slip': this.follow.addShake(0.8); this.model.flinch(); audio.gasp(); this.log(`Slipped at ${Math.round(p.altitude)} m.`); break;
         case 'arrest': this.log('Self-arrested with the ice axe.'); break;
         case 'gust': this.follow.addShake(0.5); this.model.flinch(); break;
         case 'ladderFall': this.log('Fell off a ladder in the Icefall; the handline held.'); break;
@@ -1184,7 +1236,7 @@ export class Expedition {
 
   dispose() {
     const { scene } = this.ctx;
-    scene.remove(this.director.group, this.hazards.group, this.model.root, this.ghost.root);
+    scene.remove(this.director.group, this.hazards.group, this.model.root, this.ghost.root, this.spray.points);
   }
 
   /** Per-frame visuals for the player's climber model. */
@@ -1198,8 +1250,9 @@ export class Expedition {
     // Slope along the direction the climber faces.
     const ahead = t.heightAt(p.pos.x + Math.sin(p.heading) * 1.5, p.pos.z + Math.cos(p.heading) * 1.5);
     const grade = clamp((ahead - p.pos.y) / 1.5, -0.6, 0.8);
-    const pose = p.mode === 'dead' || p.mode === 'down' ? 'lie' : p.mode === 'rest' ? 'sit' : p.clipped && p.speedVisual > 0 && grade > 0.5 ? 'jumar' : 'walk';
+    const pose = p.mode === 'slip' ? 'fall' : p.mode === 'dead' || p.mode === 'down' ? 'lie' : p.mode === 'rest' ? 'sit' : p.clipped && p.speedVisual > 0 && grade > 0.5 ? 'jumar' : 'walk';
     const effort = clamp((1 - p.effects.speed) * 0.8 + clamp((p.physiology.effAltitude - 6000) / 2800, 0, 1) * 0.6 + p.physiology.exhaustion * 0.4, 0, 1);
+    m.setFall(p.fall);
     m.animate(dt, p.speedVisual, grade, pose, effort);
     m.setOxygen(p.gear.o2Flowing > 0);
     m.setLamp(p.gear.headlamp && p.gear.headlampBattery > 0, p.gear.headlampBattery > 0.1 ? 1 : 0.3);

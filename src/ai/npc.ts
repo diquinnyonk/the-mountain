@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { Slide, fallPose, ARREST_MAX_SPEED, type FallPose } from '../sim/slide';
 import { Physiology } from '../sim/physiology';
 import { computeEffects, realisticSpeed } from '../sim/effects';
 import type { BehaviourTree } from './bt';
@@ -17,14 +18,12 @@ export interface Leg {
 }
 
 export interface NpcFall {
-  x: number;
-  z: number;
-  vx: number;
-  vz: number;
-  distance: number;
-  time: number;
+  slide: Slide;
   /** Real seconds into the slide at which they get an axe in, or Infinity if they won't. */
   arrestAt: number;
+  braking: boolean;
+  /** Fatally hurt: sliding on to rest. */
+  doomed: boolean;
   hint: number;
   /** Who pushed them, for the journal. */
   by: string;
@@ -114,61 +113,48 @@ export class Npc {
   /** Knocked over: start sliding with a push of `speed` m/s along (dx, dz). */
   startFall(dx: number, dz: number, speed: number, arrestAt: number, by: string) {
     const l = Math.hypot(dx, dz) || 1;
-    this.fall = { x: this.pos.x, z: this.pos.z, vx: (dx / l) * speed, vz: (dz / l) * speed, distance: 0, time: 0, arrestAt, hint: -1, by };
+    const slide = new Slide(this.pos.x, this.pos.y, this.pos.z, (dx / l) * speed, 0, (dz / l) * speed);
+    this.fall = { slide, arrestAt, braking: false, doomed: false, hint: -1, by };
     this.pose = 'lie';
     this.speed = 0;
     this.inTent = false;
     this.activity = 'falling!';
   }
 
-  /** Slide down the fall line for dt real seconds; like the player's slip, but the NPC decides when to self-arrest. */
+  /** The falling body's pose this frame, or null. */
+  get fallPose(): FallPose | null {
+    return this.fall ? fallPose(this.fall.slide, this.fall.braking) : null;
+  }
+
+  /**
+   * Slide for dt real seconds with the same physics as the player's fall; the NPC decides
+   * when to dig the axe in, and it only holds below the speed an axe can.
+   */
   updateFall(world: World, dt: number): FallUpdate {
     const f = this.fall;
     if (!f) return 'stopped';
     const t = world.route.terrain;
-    const n = t.normalAt(f.x, f.z, { x: 0, y: 1, z: 0 });
-    const slopeRad = Math.acos(Math.min(1, n.y));
-    const slope = slopeRad * 57.3;
-    const g = 9.81 * Math.sin(slopeRad) * 0.75;
-    const hl = Math.hypot(n.x, n.z);
-    if (hl > 1e-6) {
-      f.vx += (n.x / hl) * g * dt;
-      f.vz += (n.z / hl) * g * dt;
-    }
-    // Snow drag, and much more of it on gentle ground.
-    const drag = slope < 20 ? 1.6 : 0.4;
-    const k = 1 - Math.min(1, drag * dt);
-    f.vx *= k;
-    f.vz *= k;
-    const speed = Math.hypot(f.vx, f.vz);
-    if (t.inBounds(f.x + f.vx * dt, f.z + f.vz * dt, 30)) {
-      f.x += f.vx * dt;
-      f.z += f.vz * dt;
-    }
-    f.distance += speed * dt;
-    f.time += dt;
-    const hit = world.route.closest(f.x, f.z, f.hint);
+    const sl = f.slide;
+    if (!f.doomed && !f.braking && sl.time >= f.arrestAt && !sl.airborne && sl.speed < ARREST_MAX_SPEED) f.braking = true;
+    if (f.braking && sl.speed > ARREST_MAX_SPEED) f.braking = false;
+    sl.step(t, dt, f.braking ? 0.9 : 0);
+    sl.wear(dt);
+    if (sl.injury >= 1) { f.doomed = true; f.braking = false; }
+    const hit = world.route.closest(sl.x, sl.z, f.hint);
     f.hint = hit.index;
     this.s = Math.max(0, Math.min(world.route.length, hit.s));
     this.lateral = this.targetLateral = hit.lateral;
-    this.pos.set(f.x, t.heightAt(f.x, f.z), f.z);
-    if (speed > 0.3) this.heading = Math.atan2(f.vx, f.vz);
-    if (f.distance > 45 && speed > 7) {
-      this.fall = null;
+    this.pos.set(sl.x, sl.y, sl.z);
+    if (Math.hypot(sl.vx, sl.vz) > 0.4) this.heading = Math.atan2(sl.vx, sl.vz);
+    if (!sl.stopped && !(f.doomed && sl.time > 12)) return 'sliding';
+    this.fall = null;
+    if (f.doomed) {
       this.physiology.die('fall');
       return 'dead';
     }
-    if (f.time >= f.arrestAt && speed < 14) {
-      this.fall = null;
-      this.physiology.energy = Math.max(0, this.physiology.energy - 8 - f.distance * 0.3);
-      return 'arrested';
-    }
-    if (slope < 18 && speed < 2.5) {
-      this.fall = null;
-      this.physiology.energy = Math.max(0, this.physiology.energy - 10 - f.distance * 0.5);
-      return 'stopped';
-    }
-    return 'sliding';
+    const hurt = sl.injury;
+    this.physiology.energy = Math.max(0, this.physiology.energy - 8 - sl.distance * 0.3 - hurt * 30);
+    return f.braking ? 'arrested' : 'stopped';
   }
 
   updatePosition(world: World) {

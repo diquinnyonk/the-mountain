@@ -21,6 +21,7 @@ export class TouchControls {
   private looks = new Map<number, { x: number; y: number }>();
   private pinchDist = 0;
   private actionCode = '';
+  private actionHeld = '';
 
   constructor(private input: Input, canvas: HTMLElement) {
     document.body.classList.add('touch');
@@ -65,7 +66,10 @@ export class TouchControls {
       b.classList.add('down');
       if (b.dataset.tap) this.tap(b.dataset.tap);
       if (b.dataset.hold) input.press(b.dataset.hold);
-      if (b.dataset.action !== undefined && this.actionCode) this.tap(this.actionCode);
+      if (b.dataset.action !== undefined && this.actionCode) {
+        // Self-arrest is held for as long as the thumb stays on the button.
+        if (this.actionCode === 'Space') { input.press('Space'); this.actionHeld = 'Space'; } else this.tap(this.actionCode);
+      }
       if (b.dataset.togglePack !== undefined) this.pack.hidden = !this.pack.hidden;
     }, { passive: false });
     const up = (e: TouchEvent) => {
@@ -73,6 +77,7 @@ export class TouchControls {
       if (!b) return;
       b.classList.remove('down');
       if (b.dataset.hold) input.release(b.dataset.hold);
+      if (b.dataset.action !== undefined && this.actionHeld) { input.release(this.actionHeld); this.actionHeld = ''; }
     };
     this.root.addEventListener('touchend', up);
     this.root.addEventListener('touchcancel', up);
@@ -184,6 +189,8 @@ export function touchPrompt(text: string): string {
     .replace(/\[E\] /g, 'Action: ')
     .replace(/\[C\] /g, 'Action: ')
     .replace(/Press SPACE!/i, 'Tap ARREST!')
+    .replace(/Hold SPACE!?/i, 'Hold ARREST!')
+    .replace(/hold SPACE/, 'hold ARREST')
     .replace(/W\/S to cross, A\/D to keep balance/, 'joystick up/down to cross, left/right to balance')
     .replace(/, \[E\] clip into the handlines/, ', Action to clip the handlines')
     .replace(/\(R or move to continue\)/, '(move to continue)');

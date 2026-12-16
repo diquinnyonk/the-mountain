@@ -10,6 +10,7 @@ import type { WeatherSample } from '../weather/model';
 import type { Rng } from '../core/rng';
 import { clamp, smoothstep } from '../core/mathx';
 import { shoveOutcome, type ShoveResult } from '../race';
+import { Slide, fallPose, fallStory, ARREST_MAX_SPEED, type FallPose } from '../sim/slide';
 
 export type PlayerMode = 'walk' | 'ladder' | 'slip' | 'rest' | 'tent' | 'down' | 'dead';
 
@@ -64,9 +65,14 @@ export class Player {
   ladder: Ladder | null = null;
   balance = 0;
   private balanceVel = 0;
-  private slipVel = new THREE.Vector3();
-  private slipDistance = 0;
-  private slipWindow = 0;
+  /** The fall in progress, while mode is 'slip'. */
+  private slide: Slide | null = null;
+  private slipSlope = 0;
+  private braking = false;
+  private axeLost = false;
+  /** Set once a fall has done fatal harm: the body slides on to rest, then the player dies. */
+  private doomed = '';
+  private doomedFor = 0;
   private stopTimer = 0;
   private stopReason = '';
   private reclipTimer = 0;
@@ -100,7 +106,18 @@ export class Player {
     this.mode = 'walk';
     this.clipped = false;
     this.ladder = null;
-    this.slipVel.set(0, 0, 0);
+    this.slide = null;
+  }
+
+  /** Velocity of the falling body (zero when not falling). */
+  get slideVelocity() {
+    const sl = this.slide;
+    return sl && this.mode === 'slip' ? { x: sl.vx, y: sl.vy, z: sl.vz } : { x: 0, y: 0, z: 0 };
+  }
+
+  /** The falling body's pose this frame, or null when not falling. */
+  get fall(): FallPose | null {
+    return this.slide && this.mode === 'slip' ? fallPose(this.slide, this.braking) : null;
   }
 
   kill(cause: Parameters<Physiology['die']>[0], detail: string) {
@@ -137,8 +154,7 @@ export class Player {
     const r = shoveOutcome({ slopeDeg, clipped: this.clipped, force, footing, roll: this.rng.next() });
     this.mode = 'walk';
     if (r === 'fall') {
-      this.startSlip();
-      this.slipVel.set(dx * (1.5 + force * 1.5), 0, dz * (1.5 + force * 1.5));
+      this.startSlip(dx * (1.5 + force * 1.5), dz * (1.5 + force * 1.5));
       this.showAlert(`${by} shoves you off your feet!`, 2.5);
       return r;
     }
@@ -451,47 +467,78 @@ export class Player {
     return this.result(moving ? dtReal * clamp(vVis / Math.max(0.02, vReal), 2, 30) : dtReal * IDLE_TIME_RATE, 0.5, moving, vReal, vVis);
   }
 
-  private startSlip(): FrameResult {
+  private startSlip(vx = 0, vz = 0): FrameResult {
     this.mode = 'slip';
     this.clipped = false;
-    this.slipDistance = 0;
-    this.slipWindow = 1.3 * (1 - 0.5 * this.effects.inputLag / 0.6);
-    this.slipVel.set(0, 0, 0);
+    this.slide = new Slide(this.pos.x, this.pos.y, this.pos.z, vx, 0, vz);
+    this.slipSlope = this.route.terrain.slopeAt(this.pos.x, this.pos.z);
+    this.braking = false;
+    this.axeLost = false;
+    this.doomed = '';
+    this.doomedFor = 0;
     this.events.push('slip');
     return this.result(0, 1.2, false);
   }
 
+  /**
+   * Sliding down the fall line. Holding SPACE rolls you onto the ice axe and digs it in; that
+   * stops you if you are quick, but faster than an axe can hold it is torn away, and from
+   * then on only easier ground stops you. Reaction time suffers with hypoxia and HACE.
+   */
   private updateSlip(dtReal: number, ctx: FrameContext): FrameResult {
+    const sl = this.slide!;
     const t = this.route.terrain;
-    const n = t.normalAt(this.pos.x, this.pos.z, { x: 0, y: 1, z: 0 });
-    const slope = Math.acos(n.y) * 57.3;
-    // Accelerate down the fall line.
-    const g = 9.81 * Math.sin(Math.acos(n.y)) * 0.75;
-    const downhill = new THREE.Vector3(n.x, 0, n.z);
-    if (downhill.lengthSq() > 1e-6) downhill.normalize();
-    this.slipVel.addScaledVector(downhill, g * dtReal);
-    this.slipVel.multiplyScalar(1 - Math.min(1, 0.4 * dtReal));
-    const speed = this.slipVel.length();
-    this.pos.addScaledVector(this.slipVel, dtReal);
-    this.pos.y = t.heightAt(this.pos.x, this.pos.z);
-    this.slipDistance += speed * dtReal;
-    this.slipWindow -= dtReal;
-    this.prompt = this.slipWindow > 0 ? 'SELF-ARREST! Press SPACE!' : 'Falling…';
-    if (this.slipWindow > 0 && ctx.input.wasPressed('Space')) {
-      this.mode = 'walk';
-      this.events.push('arrest');
-      this.showAlert('Ice axe in. You stop.', 2.5);
-      this.physiology.energy = Math.max(0, this.physiology.energy - 6);
-      this.forceStop(2.5, 'Catching your breath');
-    } else if (slope < 18 && speed < 3) {
-      this.mode = 'walk';
-      this.showAlert('You come to a stop on easier ground, battered.', 3);
-      this.physiology.energy = Math.max(0, this.physiology.energy - 20);
-      this.forceStop(4, 'Winded');
-    } else if (this.slipDistance > 45 && speed > 7) {
-      this.kill('fall', `You slipped on ${Math.round(slope)}° ice and fell ${Math.round(this.slipDistance)} m. You could not self-arrest.`);
+    // It takes a moment to get the axe under you; longer when hypoxia slows you down.
+    const ready = sl.time > 0.25 + this.effects.inputLag * 0.6;
+    const want = !this.doomed && !this.axeLost && ready && ctx.input.isDown('Space');
+    if (want && sl.speed > ARREST_MAX_SPEED && !sl.airborne) {
+      this.axeLost = true;
+      this.events.push('axeLost');
+      this.showAlert('Too fast! The axe is torn from your hands.', 3);
     }
+    this.braking = want && !this.axeLost && !sl.airborne;
+    // A sick, exhausted climber cannot put the same weight on the axe.
+    const brake = this.braking ? clamp(0.55 + this.physiology.energy / 200 - this.physiology.hace * 0.3, 0.3, 1) : 0;
+    const ev = sl.step(t, dtReal, brake);
+    sl.wear(dtReal);
+    if (ev.tookOff) this.events.push('airborne');
+    if (ev.impact > 3) this.events.push(`impact:${ev.impact.toFixed(1)}`);
+    this.pos.set(sl.x, sl.y, sl.z);
+    const hv = Math.hypot(sl.vx, sl.vz);
+    if (hv > 0.4) this.heading = Math.atan2(sl.vx, sl.vz);
+    this.speedReal = sl.speed;
     this.hit = this.route.closest(this.pos.x, this.pos.z, this.hit.index);
+
+    if (!this.doomed && sl.injury >= 1) this.doomed = fallStory(sl, this.slipSlope);
+    if (this.doomed) {
+      // The body comes to rest before the end.
+      this.doomedFor += dtReal;
+      this.prompt = '';
+      if (sl.stopped || this.doomedFor > 7) this.kill('fall', this.doomed);
+      return this.result(dtReal * IDLE_TIME_RATE, 1.2, false);
+    }
+    this.prompt = this.axeLost || sl.airborne ? 'Falling…'
+      : this.braking ? `Digging in… hold SPACE (${Math.round(sl.speed * 3.6)} km/h)`
+      : sl.speed > ARREST_MAX_SPEED ? 'Too fast to self-arrest! Wait for it to ease…'
+      : sl.speed > ARREST_MAX_SPEED * 0.75 ? 'SELF-ARREST NOW! Hold SPACE!' : 'SELF-ARREST! Hold SPACE!';
+    if (sl.stopped) {
+      const hurt = sl.injury;
+      this.mode = 'walk';
+      this.slide = null;
+      if (this.braking) {
+        this.events.push('arrest');
+        this.showAlert(hurt > 0.3 ? 'Axe in. You stop, hurt.' : 'Axe in. You stop.', 2.5);
+        this.physiology.energy = Math.max(0, this.physiology.energy - 6 - hurt * 30);
+        this.forceStop(2.5 + hurt * 4, 'Catching your breath');
+      } else {
+        this.events.push('slideStop');
+        this.showAlert(hurt > 0.3 ? 'You come to a stop, badly battered.' : 'You come to a stop on easier ground, battered.', 3);
+        this.physiology.energy = Math.max(0, this.physiology.energy - 12 - hurt * 40);
+        this.forceStop(4 + hurt * 4, 'Winded');
+      }
+      this.braking = false;
+      this.prompt = '';
+    }
     return this.result(dtReal * IDLE_TIME_RATE, 1.2, false);
   }
 

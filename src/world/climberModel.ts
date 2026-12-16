@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { fabricMaterial, type FabricKind } from '../render/fabric';
 import { addWear } from '../render/wear';
+import type { FallPose } from '../sim/slide';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
@@ -12,7 +13,7 @@ export interface ClimberLook {
   build?: number;
 }
 
-export type ClimberPose = 'walk' | 'sit' | 'lie' | 'jumar';
+export type ClimberPose = 'walk' | 'sit' | 'lie' | 'jumar' | 'fall';
 
 // ---------------------------------------------------------------------------
 // The suit is one continuous skinned surface, lofted from cross-sections and
@@ -235,12 +236,14 @@ interface Joints {
   thighL: number; thighR: number; kneeL: number; kneeR: number; ankleL: number; ankleR: number;
   shoulderL: number; shoulderR: number; elbowL: number; elbowR: number; armOutL: number; armOutR: number;
   lie: number;
+  /** Turned face down (0..1), for an ice-axe arrest. */
+  prone: number;
 }
 
 const zeroJoints = (): Joints => ({
   hipsY: HIPS_Y, hipsYaw: 0, hipsRoll: 0, spineX: 0.05, spineYaw: 0, neckX: 0, neckYaw: 0, hipsX: 0, heave: 0,
   thighL: 0, thighR: 0, kneeL: 0.05, kneeR: 0.05, ankleL: 0, ankleR: 0,
-  shoulderL: 0, shoulderR: 0, elbowL: -0.3, elbowR: -0.3, armOutL: 0.12, armOutR: 0.12, lie: 0,
+  shoulderL: 0, shoulderR: 0, elbowL: -0.3, elbowR: -0.3, armOutL: 0.12, armOutR: 0.12, lie: 0, prone: 0,
 });
 
 /**
@@ -253,6 +256,9 @@ export class ClimberModel {
   readonly root = new THREE.Group();
   readonly headlamp: THREE.SpotLight | null;
   private body = new THREE.Group();
+  /** Pivot about the middle of a lying body, for tumbling end over end and rolling. */
+  private spinner = new THREE.Group();
+  private fallState: FallPose | null = null;
   private hips = new THREE.Group();
   private spine = new THREE.Group();
   private neck = new THREE.Group();
@@ -312,7 +318,8 @@ export class ClimberModel {
       return mesh;
     };
 
-    this.root.add(this.body);
+    this.root.add(this.spinner);
+    this.spinner.add(this.body);
     this.body.add(this.hips);
     this.hips.position.y = HIPS_Y;
     add(this.hips, G.harness, harness, { pos: [0, 0.02, 0], scale: [0.2, 0.2, 0.142], detail: true });
@@ -459,6 +466,11 @@ export class ClimberModel {
     this.ground = fn;
   }
 
+  /** The fall to show with the 'fall' pose (from Slide via fallPose). */
+  setFall(f: FallPose | null) {
+    this.fallState = f;
+  }
+
   /** A stumble or a gust: knees buckle, arms fly out, then recover. */
   flinch() {
     this.flinchT = 1;
@@ -512,6 +524,37 @@ export class ClimberModel {
         ankleL: -0.1, ankleR: -0.05, shoulderL: -0.55, shoulderR: -0.6, elbowL: -0.9, elbowR: -0.8, armOutL: 0.25, armOutR: 0.25,
         heave: breathe * 0.6, neckYaw: 0.3 * Math.sin(this.idleT * 0.21),
       });
+    } else if (pose === 'fall' && this.fallState) {
+      const f = this.fallState;
+      // Limbs thrash faster the faster the fall.
+      const w = this.idleT * (6 + Math.min(12, f.speed * 0.8));
+      const flail = Math.min(1, 0.3 + f.speed / 10);
+      if (f.kind === 'arrest') {
+        // Face down, head uphill, the axe pick under the shoulder, chest on the shaft,
+        // knees apart and toes kicked in.
+        Object.assign(t, {
+          hipsY: 0.22, spineX: -0.1, neckX: -0.35, lie: 1, prone: 1,
+          shoulderL: -2.5, shoulderR: -2.2, elbowL: -1.7, elbowR: -1.5, armOutL: 0.35, armOutR: 0.25,
+          thighL: -0.15, thighR: 0.1, kneeL: 0.55, kneeR: 0.5, ankleL: 0.45, ankleR: 0.45,
+          heave: Math.sin(w * 0.7) * 0.05,
+        });
+      } else if (f.kind === 'tumble') {
+        // Out of control: spread like a starfish, everything flung about.
+        Object.assign(t, {
+          hipsY: 0.3, spineX: 0.55 + 0.35 * Math.sin(w * 0.9), neckX: 0.4, lie: 0.85,
+          shoulderL: -1.4 + 1.1 * Math.sin(w), shoulderR: -1.7 + 1.1 * Math.sin(w * 1.13 + 2),
+          elbowL: -0.4 - 0.5 * Math.sin(w * 1.3), elbowR: -0.5, armOutL: 1.2 + 0.3 * Math.sin(w * 0.8), armOutR: 1.1,
+          thighL: -0.8 + 0.6 * Math.sin(w * 0.9 + 1), thighR: 0.35 - 0.5 * Math.sin(w * 1.1), kneeL: 1.1, kneeR: 0.4 + 0.4 * Math.sin(w),
+        });
+      } else {
+        // On the back, feet first, head up to see where it is going, arms grabbing at the snow.
+        Object.assign(t, {
+          hipsY: 0.14, spineX: 0.28, neckX: 0.55, lie: 1,
+          shoulderL: -0.9 + 0.7 * flail * Math.sin(w), shoulderR: -0.8 + 0.7 * flail * Math.sin(w * 0.87 + 1.7),
+          elbowL: -0.6, elbowR: -0.5, armOutL: 0.75 + 0.35 * flail * Math.sin(w * 1.21), armOutR: 0.8 + 0.3 * flail * Math.sin(w * 0.93 + 0.6),
+          thighL: -0.45 + 0.25 * flail * Math.sin(w * 1.1), thighR: -0.2, kneeL: 0.8, kneeR: 0.45 + 0.3 * flail * Math.sin(w * 0.8), ankleL: -0.3, ankleR: -0.3,
+        });
+      }
     } else if (pose === 'lie') {
       Object.assign(t, { hipsY: 0.14, spineX: 0, neckX: -0.2, thighL: -0.1, thighR: 0.05, kneeL: 0.25, kneeR: 0.1, shoulderL: 0.15, shoulderR: -0.1, elbowL: -0.4, elbowR: -0.2, armOutL: 0.45, armOutR: 0.35, lie: 1 });
     } else {
@@ -620,10 +663,21 @@ export class ClimberModel {
       const right = this.ground(cx + Math.cos(yaw) * w, cz - Math.sin(yaw) * w), left = this.ground(cx - Math.cos(yaw) * w, cz + Math.sin(yaw) * w);
       rollLie = THREE.MathUtils.clamp(Math.atan2(right - left, 2 * w), -1.1, 1.1);
     }
-    this.body.rotation.x = -Math.PI / 2 * j.lie + slopeLie * j.lie;
+    this.body.rotation.set(-Math.PI / 2 * j.lie + slopeLie * j.lie, Math.PI * j.prone, 0);
     this.root.rotation.z = rollLie * j.lie;
-    // Lying on the back: lift by the depth of the pack.
-    this.body.position.set(0, 0.3 * j.lie, 0.1 * j.lie);
+    // Lying on the back: lift by the depth of the pack (face down, by the chest).
+    const lift = 0.3 - 0.12 * j.prone;
+    // Tumbling turns the body about its middle: end over end, and rolling along its length.
+    const f = pose === 'fall' ? this.fallState : null;
+    const pivotY = 0.35 * j.lie, pivotZ = -0.85 * j.lie;
+    this.spinner.position.set(0, pivotY, pivotZ);
+    if (f) this.spinner.rotation.set(f.spin, 0, f.roll);
+    else {
+      // Unwind the shortest way (whole turns don't count).
+      const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+      this.spinner.rotation.set(damp(wrap(this.spinner.rotation.x), 0, k), 0, damp(wrap(this.spinner.rotation.z), 0, k));
+    }
+    this.body.position.set(0, lift * j.lie - pivotY, 0.1 * j.lie - pivotZ);
   }
 
   private footTargets: { z: number; lift: number; pitch: number; stance: boolean }[] | null = null;

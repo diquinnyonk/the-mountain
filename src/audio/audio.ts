@@ -7,6 +7,9 @@ export class AudioEngine {
   private breathGain!: GainNode;
   private breathFilter!: BiquadFilterNode;
   private noise!: AudioBuffer;
+  private slideGain!: GainNode;
+  private slideFilter!: BiquadFilterNode;
+  private slideLevel = 0;
   private breathPhase = 0;
   private heartPhase = 0;
   muted = false;
@@ -47,6 +50,53 @@ export class AudioEngine {
     this.breathGain = ctx.createGain();
     this.breathGain.gain.value = 0;
     breath.connect(this.breathFilter).connect(this.breathGain).connect(this.master);
+
+    // Sliding: the hiss and scrape of nylon and crampons over snow.
+    const slide = this.loop();
+    this.slideFilter = ctx.createBiquadFilter();
+    this.slideFilter.type = 'bandpass';
+    this.slideFilter.Q.value = 0.6;
+    this.slideFilter.frequency.value = 900;
+    this.slideGain = ctx.createGain();
+    this.slideGain.gain.value = 0;
+    slide.connect(this.slideFilter).connect(this.slideGain).connect(this.master);
+  }
+
+  /** Sliding sound: speed in m/s (0 = silent); quiet while airborne, grinding while braking. */
+  setSlide(speed: number, airborne: boolean, braking: boolean) {
+    const ctx = this.ctx;
+    if (!ctx || !this.slideGain) return;
+    const t = ctx.currentTime;
+    const level = airborne ? 0.05 : Math.min(1, speed / 18);
+    if (Math.abs(level - this.slideLevel) < 0.01 && level === 0) return;
+    this.slideLevel = level;
+    this.slideGain.gain.setTargetAtTime(level * (braking ? 0.9 : 0.6), t, airborne ? 0.15 : 0.06);
+    this.slideFilter.frequency.setTargetAtTime(braking ? 2600 : 500 + level * 1400, t, 0.08);
+    this.slideFilter.Q.value = braking ? 2.5 : 0.6;
+  }
+
+  /** A body hitting snow and rock: deeper and louder the harder the hit (m/s). */
+  impact(speed: number) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const k = Math.min(1, speed / 14);
+    this.burst(140 + 200 * (1 - k), 0.7, 0.25 + 0.3 * k, 0.4 + 0.8 * k);
+    this.burst(900, 0.9, 0.12, 0.25 * k);
+    const t = ctx.currentTime;
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.frequency.setValueAtTime(70, t);
+    o.frequency.exponentialRampToValueAtTime(35, t + 0.25);
+    g.gain.setValueAtTime(0.6 * k, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
+    o.connect(g).connect(this.master);
+    o.start(t);
+    o.stop(t + 0.35);
+  }
+
+  /** A sharp intake of breath (a slip, losing the axe). */
+  gasp() {
+    this.burst(1300, 1.4, 0.35, 0.5);
   }
 
   private loop() {

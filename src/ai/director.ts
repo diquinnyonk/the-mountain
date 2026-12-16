@@ -251,7 +251,8 @@ export class Director {
       m.face(n.heading, dtReal);
       const dist = n.pos.distanceTo(camera);
       m.setDetail(dist < 70);
-      const pose = n.dead || n.needsHelp ? 'lie' : n.speed === 0 && n.pose === 'sit' ? 'sit' : n.pose;
+      const pose = n.fall ? 'fall' : n.dead || n.needsHelp ? 'lie' : n.speed === 0 && n.pose === 'sit' ? 'sit' : n.pose;
+      m.setFall(n.fallPose);
       let mo = this.motion.get(n.id);
       if (!mo) {
         mo = { last: n.pos.clone(), speed: 0 };
