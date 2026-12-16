@@ -5,6 +5,8 @@ import { clamp, lerp, smoothstep } from '../core/mathx';
 import type { WeatherSample } from '../weather/model';
 import { terrainSunUniforms } from '../render/terrainSun';
 import { SkyEnvironment } from '../render/skyEnv';
+import { Starfield } from './starfield';
+import { CloudLayer } from '../render/cloudLayer';
 
 /** Sky dome, sun/moon lighting, stars, cloud cover and fog, all driven by time and weather. */
 export class SkySystem {
@@ -13,7 +15,9 @@ export class SkySystem {
   readonly hemi = new THREE.HemisphereLight(0xbfd6ff, 0x9a948c, 0.6);
   readonly fog = new THREE.FogExp2(0xc8d4e2, 0.00005);
   private sky = new Sky();
-  private stars: THREE.Points;
+  readonly stars = new Starfield();
+  /** Thin air (0 at Base Camp, 1 on the summit) and night, for the sky shader. */
+  private skyUniforms = { uThin: { value: 0 }, uNight: { value: 0 } };
   private overcast: THREE.Mesh;
   private cloudSea: THREE.Mesh;
   private sunDir = new THREE.Vector3();
@@ -23,6 +27,9 @@ export class SkySystem {
   /** 0 = night, 1 = full day. */
   daylight = 1;
   private env: SkyEnvironment | null = null;
+  /** Ray-marched sea of cloud (high quality); the flat textured sea is the fallback. */
+  clouds: CloudLayer | null = null;
+  private lastUtc = 0;
   private envScene: THREE.Scene | null = null;
   private groundRad = new THREE.Color();
   /** How much of the hemisphere light's sky fill the environment map takes over (tuned by eye). */
@@ -37,17 +44,20 @@ export class SkySystem {
     u.mieDirectionalG.value = 0.85;
     this.group.add(this.sky);
 
-    const starGeo = new THREE.BufferGeometry();
-    const n = 2500, pos = new Float32Array(n * 3);
-    for (let i = 0; i < n; i++) {
-      const v = new THREE.Vector3().randomDirection();
-      v.y = Math.abs(v.y);
-      v.multiplyScalar(60000);
-      pos.set([v.x, v.y, v.z], i * 3);
-    }
-    starGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    this.stars = new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xffffff, size: 1.6, sizeAttenuation: false, transparent: true, fog: false, depthWrite: false }));
-    this.group.add(this.stars);
+    // Above most of the atmosphere the sky overhead is a deep, dark blue, not the pale
+    // blue of sea level; and a moonless night is a faint navy airglow, not grey.
+    Object.assign(u, this.skyUniforms);
+    this.sky.material.fragmentShader = this.sky.material.fragmentShader
+      .replace('uniform vec3 up;', 'uniform vec3 up;\nuniform float uThin;\nuniform float uNight;')
+      .replace('gl_FragColor = vec4( retColor, 1.0 );', `
+        float zen = smoothstep( -0.05, 0.7, direction.y );
+        float lum = dot( retColor, vec3( 0.2126, 0.7152, 0.0722 ) );
+        vec3 deep = mix( vec3( lum ), retColor, 1.0 + 0.35 * uThin ) * vec3( 0.86, 0.94, 1.08 );
+        retColor = mix( retColor, deep * ( 1.0 - 0.32 * zen ), uThin * zen );
+        vec3 airglow = mix( vec3( 0.010, 0.016, 0.034 ), vec3( 0.022, 0.030, 0.050 ), 1.0 - zen );
+        retColor = mix( retColor, airglow, uNight );
+        gl_FragColor = vec4( retColor, 1.0 );`);
+    this.group.add(this.stars.group);
 
     this.overcast = new THREE.Mesh(
       new THREE.SphereGeometry(70000, 24, 12),
@@ -71,6 +81,12 @@ export class SkySystem {
     this.group.add(this.sun, this.sun.target, this.hemi);
   }
 
+  /** Volumetric cloud sea in place of the flat one. High quality only. */
+  attachVolumetricClouds(steps = 40) {
+    this.clouds = new CloudLayer(steps);
+    this.group.add(this.clouds.mesh);
+  }
+
   /** Light the scene from the sky itself (image-based lighting). High quality only. */
   attachEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Scene) {
     this.env = new SkyEnvironment(renderer, this.sky.material, this.overcast.material as THREE.Material);
@@ -88,7 +104,6 @@ export class SkySystem {
     this.sunDir.set(Math.sin(phi) * Math.sin(theta), Math.cos(phi), -Math.sin(phi) * Math.cos(theta));
     this.sky.material.uniforms.sunPosition.value.copy(this.sunDir);
     this.sky.position.copy(camera.position);
-    this.stars.position.copy(camera.position);
     this.overcast.position.copy(camera.position);
 
     const day = smoothstep(-6, 8, elevation);
@@ -124,7 +139,10 @@ export class SkySystem {
       this.hemi.intensity *= 1 - SkySystem.ENV_TAKEOVER;
     }
 
-    (this.stars.material as THREE.PointsMaterial).opacity = (1 - smoothstep(-12, -2, elevation)) * (1 - cloud);
+    // Stars come out through nautical twilight and the Milky Way by astronomical night.
+    const night = 1 - smoothstep(-16, -4, elevation);
+    this.skyUniforms.uNight.value = 1 - smoothstep(-14, -3, elevation);
+    this.stars.update(utcMs, camera.position, night * (1 - cloud) * (1 - storm), performance.now() / 1000);
     const oc = this.overcast.material as THREE.MeshBasicMaterial;
     // Scattered cloud leaves the sky clear between clouds; only a real overcast greys it all.
     // Falling snow means cloud overhead: grey the sky with it, so a snowy horizon isn't blue sky over a white void.
@@ -135,7 +153,7 @@ export class SkySystem {
     // A sea of cloud below when the lower levels are overcast and we are above them.
     const cs = this.cloudSea.material as THREE.MeshLambertMaterial;
     const seaTop = w.cloudBaseBelow;
-    cs.opacity = seaTop && focus.y > seaTop + 100 ? clamp(w.cloudBelowCover, 0, 0.95) : 0;
+    cs.opacity = !this.clouds && seaTop && focus.y > seaTop + 100 ? clamp(w.cloudBelowCover, 0, 0.95) : 0;
     this.cloudSea.position.set(focus.x, seaTop ?? 0, focus.z);
     cs.map!.offset.x += dt * 0.00002 * w.windKmh;
 
@@ -154,8 +172,20 @@ export class SkySystem {
     // Thin air high on the mountain: a darker, deeper blue sky with less haze.
     const high = smoothstep(5000, 8800, focus.y);
     const u = this.sky.material.uniforms;
-    u.turbidity.value = lerp(1.6, 0.45, high);
-    u.rayleigh.value = lerp(0.65, 0.28, high);
+    if (this.clouds) {
+      const dtGame = this.lastUtc ? clamp((utcMs - this.lastUtc) / 1000, 0, 600) : 0;
+      this.lastUtc = utcMs;
+      const top = seaTop ?? 0;
+      this.clouds.update({
+        camera: camera.position, base: top - 1700, top, cover: seaTop ? clamp(w.cloudBelowCover, 0, 1) : 0,
+        windKmh: w.windKmh, windDirDeg: w.windDirDeg, dtGame,
+        sunDir: elevation > -4 ? this.sunDir : moonDir, sunColor: this.sun.color, sunIntensity: this.sun.intensity,
+        sky: this.hemi.color.clone().multiplyScalar(lerp(0.05, 1.6, day) * dim), fog: this.fog,
+      });
+    }
+    u.turbidity.value = lerp(1.6, 0.6, high);
+    u.rayleigh.value = lerp(0.65, 0.5, high);
+    this.skyUniforms.uThin.value = smoothstep(3000, 8849, focus.y);
     u.mieCoefficient.value = lerp(0.004, 0.0012, high);
   }
 

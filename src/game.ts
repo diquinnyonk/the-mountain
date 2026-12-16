@@ -94,11 +94,14 @@ export class Game {
     this.scene.fog = this.sky.fog;
     this.snow.setViewport(this.renderer.domElement.height, this.camera.fov);
     this.scene.add(this.sky.group, this.snow.points);
+    this.sky.stars.setPixelRatio(this.renderer.getPixelRatio());
     if (pickQuality(touch) === 'high') {
       this.post = new PostFX(this.renderer, this.scene, this.camera);
       this.sky.attachEnvironment(this.renderer, this.scene);
+      this.sky.attachVolumetricClouds(touch ? 24 : 40);
       this.adaptive = new AdaptiveQuality(!qualityForced());
       if (this.adaptive.level >= 2) this.post = null;
+      if (this.adaptive.level >= 1) this.sky.clouds?.setSteps(this.adaptive.level >= 2 ? 16 : 24);
     }
     this.input = new Input(canvas);
     this.touch = touch ? new TouchControls(this.input, canvas) : null;
@@ -530,7 +533,11 @@ export class Game {
       }
     }
     this.debug.update();
-    if (this.adaptive.sample(realDt) && this.adaptive.level >= 2) this.post = null;
+    if (this.adaptive.sample(realDt)) {
+      if (this.adaptive.level >= 2) this.post = null;
+      // A slow frame takes fewer steps through the cloud before it gives up anything else.
+      this.sky.clouds?.setSteps(this.adaptive.level >= 2 ? 16 : 24);
+    }
     if (this.post) {
       this.post.ambientOcclusion = !!exp && this.adaptive.level < 1;
       this.post.render(dt);
