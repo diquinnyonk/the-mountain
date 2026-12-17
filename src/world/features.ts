@@ -158,31 +158,33 @@ diffuseColor.a *= edge * (0.55 + 0.3 * print);`);
     });
   }
 
-  /** A crevasse as a dark slot following the ground with icy lips, across the route at s. */
+  /**
+   * A crevasse across the route at (cx, cz). The opening follows the snow surface; what is
+   * seen through it is traced in the shader: each pixel's view ray is followed down into a
+   * slot with vertical ice walls, so the walls shift with the viewpoint like a real opening.
+   * Ice glows pale blue just under the lip where light comes through it and deepens to black
+   * far down; the walls carry annual layers and fractures; the edges are overhanging snow.
+   */
   private crevasse(cx: number, cz: number, dirX: number, dirZ: number, length: number, width: number) {
-    const segs = Math.max(4, Math.round(length / 3));
+    const segs = Math.max(4, Math.round(length / 2));
     const nx = -dirZ, nz = dirX; // across the slot
-    const pos: number[] = [];
-    const col: number[] = [];
+    const pos: number[] = [], crev: number[] = [], along: number[] = [];
     const idx: number[] = [];
-    // Looking into a crevasse: the walls just below the lip glow pale blue where light gets
-    // through the ice, deepening to near black down the middle of the slot.
-    const lip = new THREE.Color(0x7fb2d6), wall = new THREE.Color(0x2b5f8f), deep = new THREE.Color(0x040b16);
-    const across = [-1, -0.82, -0.45, 0, 0.45, 0.82, 1];
-    const shade = [lip, wall, deep, deep, deep, wall, lip];
+    const across = [-1, -0.9, -0.6, -0.25, 0, 0.25, 0.6, 0.9, 1];
     const W = across.length;
+    const deep = 14 + width * 6;
     for (let k = 0; k <= segs; k++) {
       const u = (k / segs - 0.5) * length;
       const taper = Math.sin((k / segs) * Math.PI) ** 0.5;
       // Ragged edges.
       const rag = 1 + 0.18 * Math.sin(k * 2.3 + cx) * Math.sin(k * 0.7 + cz);
+      const hw = (width / 2) * taper * rag;
       for (let a = 0; a < W; a++) {
-        const w = (width / 2) * taper * across[a] * rag;
+        const w = hw * across[a];
         const x = cx + dirX * u + nx * w, z = cz + dirZ * u + nz * w;
-        pos.push(x, this.ground(x, z) + 0.1, z);
-        // Narrow ends are shallow: less depth to go dark.
-        const c = shade[a].clone().lerp(wall, 1 - taper);
-        col.push(c.r, c.g, c.b);
+        pos.push(x, this.ground(x, z) + 0.06, z);
+        crev.push(w, u, hw, deep * (0.25 + 0.75 * taper));
+        along.push(dirX, dirZ);
       }
       if (k < segs) {
         for (let a = 0; a < W - 1; a++) {
@@ -193,13 +195,87 @@ diffuseColor.a *= edge * (0.55 + 0.3 * print);`);
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    geo.setAttribute('aCrev', new THREE.Float32BufferAttribute(crev, 4));
+    geo.setAttribute('aAlong', new THREE.Float32BufferAttribute(along, 2));
     geo.setIndex(idx);
-    geo.computeVertexNormals();
-    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
-      vertexColors: true, roughness: 0.6, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -6,
-    }));
+    const mesh = new THREE.Mesh(geo, Features.crevasseMaterial());
+    mesh.renderOrder = 1;
     this.group.add(mesh);
+  }
+
+  private static crevMat: THREE.ShaderMaterial | null = null;
+
+  private static crevasseMaterial() {
+    if (Features.crevMat) return Features.crevMat;
+    Features.crevMat = new THREE.ShaderMaterial({
+      uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uLight: { value: haze.light } }]),
+      vertexShader: /* glsl */ `
+#include <common>
+#include <fog_pars_vertex>
+attribute vec4 aCrev;
+attribute vec2 aAlong;
+varying vec4 vCrev;
+varying vec2 vAlong;
+varying vec3 vWorld;
+void main() {
+  vCrev = aCrev;
+  vAlong = aAlong;
+  vec4 w = modelMatrix * vec4(position, 1.0);
+  vWorld = w.xyz;
+  vec4 mvPosition = viewMatrix * w;
+  gl_Position = projectionMatrix * mvPosition;
+  #include <fog_vertex>
+}`,
+      fragmentShader: /* glsl */ `
+#include <common>
+#include <fog_pars_fragment>
+uniform vec3 uLight;
+varying vec4 vCrev;
+varying vec2 vAlong;
+varying vec3 vWorld;
+float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float vnoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y);
+}
+void main() {
+  vec3 vd = normalize(vWorld - cameraPosition);
+  vec2 al = normalize(vAlong);
+  vec2 ac = vec2(-al.y, al.x);
+  float lx = dot(vd.xz, ac), lu = dot(vd.xz, al), ly = vd.y;
+  float x0 = vCrev.x, u0 = vCrev.y;
+  float hw = max(vCrev.z, abs(x0) + 0.02);
+  float maxD = vCrev.w;
+  // Follow the view ray down to the wall it meets (or the dark at the bottom).
+  float t = abs(lx) > 1e-4 ? (sign(lx) * hw - x0) / lx : 1e4;
+  float depth = ly < -1e-4 ? min(-ly * t, maxD) : 0.0;
+  float tt = depth / max(-ly, 1e-4);
+  float along = u0 + lu * tt;
+  // Ice: bright under the lip, deep blue, then black.
+  vec3 col = mix(vec3(0.62, 0.85, 1.0), vec3(0.1, 0.36, 0.7), smoothstep(0.0, 2.2, depth));
+  col = mix(col, vec3(0.01, 0.035, 0.09), smoothstep(1.8, 12.0, depth));
+  // Annual layers and vertical fractures in the walls.
+  float bands = sin(depth * 4.5 + vnoise(vec2(along * 0.25, depth * 0.6)) * 6.0) * 0.5 + 0.5;
+  col *= 0.78 + 0.22 * bands + 0.18 * vnoise(vec2(along * 1.3, depth * 2.0));
+  col *= 1.0 - 0.45 * smoothstep(0.72, 0.9, vnoise(vec2(along * 2.2, depth * 0.12)));
+  // Hanging icicles and frost catching light just under the lip.
+  float icicle = smoothstep(0.55, 0.9, vnoise(vec2(along * 6.0, 0.0))) * (1.0 - smoothstep(0.0, 1.4 * vnoise(vec2(along * 3.0, 7.0)) + 0.2, depth));
+  col = mix(col, vec3(0.85, 0.94, 1.0), icicle * 0.7);
+  col *= uLight * 0.55;
+  // The rim: overhanging snow, its edge ragged.
+  float edge = abs(x0) / hw + (vnoise(vec2(u0 * 1.7, sign(x0) * 3.0)) - 0.5) * 0.12;
+  col = mix(col, vec3(0.88, 0.92, 0.97) * uLight * 0.78, smoothstep(0.84, 0.95, edge));
+  gl_FragColor = vec4(col, 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+  #include <fog_fragment>
+}`,
+      fog: true,
+      polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -6,
+      side: THREE.DoubleSide,
+    });
+    return Features.crevMat;
   }
 
   private buildCrevassesAndLadders() {

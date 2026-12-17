@@ -16,6 +16,8 @@ export const haze = {
   dir: { x: 0, y: 1, z: 0 },
   /** Light added toward the sun at full fog, in linear RGB. Zero turns the effect off. */
   sun: { x: 0, y: 0, z: 0 },
+  /** Diffuse light on an open snow surface (sun plus sky), linear RGB: for unlit effects. */
+  light: { x: 1, y: 1, z: 1 },
   /** Cool tint mixed into the fog colour away from the sun: rgb multiplier. */
   away: { x: 1, y: 1, z: 1 },
 };

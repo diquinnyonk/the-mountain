@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { setHaze } from '../render/haze';
+import { setHaze, haze } from '../render/haze';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { sunPosition, EVEREST } from './sun';
 import { clamp, lerp, smoothstep } from '../core/mathx';
@@ -174,6 +174,14 @@ export class SkySystem {
     const high = smoothstep(5000, 8800, focus.y);
     // Sunlight scattered forward in the haze: far ridges toward a low sun glow warm.
     setHaze(dir, this.sun.color, this.sun.intensity, 1 - smoothstep(4, 28, elevation), dim * (1 - storm) * day);
+    {
+      // Light on open snow, for effects that light themselves (crevasse interiors, spray).
+      const sunUp = Math.max(0, dir.y) * (elevation > -4 ? 1 : 0.02);
+      const k = this.sun.intensity * sunUp, h = this.hemi.intensity * (this.env ? 1 / (1 - SkySystem.ENV_TAKEOVER) : 1);
+      haze.light.x = this.sun.color.r * k + this.hemi.color.r * h;
+      haze.light.y = this.sun.color.g * k + this.hemi.color.g * h;
+      haze.light.z = this.sun.color.b * k + this.hemi.color.b * h;
+    }
     const u = this.sky.material.uniforms;
     if (this.clouds) {
       const dtGame = this.lastUtc ? clamp((utcMs - this.lastUtc) / 1000, 0, 600) : 0;
