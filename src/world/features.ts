@@ -8,6 +8,9 @@ import { fabricMaterial } from '../render/fabric';
 import { addWear, ropeWearColours, wearTexture } from '../render/wear';
 import { haze } from '../render/haze';
 import { rockGeometry, rockSurface } from '../render/rock';
+import { flagMesh } from '../render/prayerFlag';
+
+type FlagItem = { m: THREE.Matrix4; colour: number; fade: number; snow: number };
 
 const PRAYER_COLOURS = [0x2a5bd7, 0xf2f2f2, 0xd62828, 0x2a9d47, 0xf4c20d];
 const TENT_COLOURS = [0xf4b400, 0xff7a1a, 0xd93025, 0x1a73e8, 0x34a853, 0xffd54f];
@@ -518,26 +521,25 @@ vec3 seracIce;`)
     }
   }
 
+  /** A string of flags slung between two points, sagging, each flag fluttering. */
   private prayerFlags(a: THREE.Vector3, b: THREE.Vector3) {
     const len = a.distanceTo(b);
-    const n = Math.floor(len / 0.45);
-    const geo = new THREE.PlaneGeometry(0.28, 0.3);
-    geo.translate(0, -0.15, 0);
-    const mesh = new THREE.InstancedMesh(geo, new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, roughness: 1 }), n);
-    const m = new THREE.Matrix4(), p = new THREE.Vector3(), col = new THREE.Color();
-    const yaw = Math.atan2(b.x - a.x, b.z - a.z) + Math.PI / 2;
-    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw, 0));
+    const n = Math.floor(len / 0.34);
+    const pts: THREE.Vector3[] = [];
+    const items: FlagItem[] = [];
+    const q = new THREE.Quaternion(), e = new THREE.Euler(), one = new THREE.Vector3(1, 1, 1);
+    const age = this.rng.range(0.1, 0.6);
+    const at = (u: number) => new THREE.Vector3().lerpVectors(a, b, u).setY(a.y + (b.y - a.y) * u - Math.sin(u * Math.PI) * len * 0.05);
+    for (let k = 0; k <= n; k++) pts.push(at(k / n));
     for (let k = 0; k < n; k++) {
-      const u = (k + 0.5) / n;
-      p.lerpVectors(a, b, u);
-      p.y -= Math.sin(u * Math.PI) * len * 0.06;
-      m.compose(p, q, new THREE.Vector3(1, 1, 1));
-      mesh.setMatrixAt(k, m);
-      mesh.setColorAt(k, col.setHex(PRAYER_COLOURS[k % PRAYER_COLOURS.length]));
+      const p0 = pts[k], p1 = pts[k + 1];
+      const mid = p0.clone().add(p1).multiplyScalar(0.5);
+      const yaw = Math.atan2(p1.x - p0.x, p1.z - p0.z) + Math.PI / 2;
+      q.setFromEuler(e.set(0, yaw, 0));
+      items.push({ m: new THREE.Matrix4().compose(mid, q, one), colour: PRAYER_COLOURS[k % 5], fade: Math.min(1, age + this.rng.range(0, 0.3)), snow: 0 });
     }
-    this.group.add(mesh);
-    const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([a, b]), new THREE.LineBasicMaterial({ color: 0x555555 }));
-    this.group.add(line);
+    this.group.add(flagMesh('hang', items));
+    this.group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0x6e665c })));
   }
 
   private buildHillaryStep() {
@@ -571,7 +573,7 @@ vec3 seracIce;`)
   private buildSummit() {
     const L = this.layout.landmarks;
     const p = new THREE.Vector3(), t = new THREE.Vector3();
-    const q = new THREE.Quaternion(), e = new THREE.Euler(), sc = new THREE.Vector3(), col = new THREE.Color();
+    const q = new THREE.Quaternion(), e = new THREE.Euler(), sc = new THREE.Vector3();
 
     // Old fixed ropes from previous seasons alongside this year's, up the last stretch.
     const ropeCols = [0xf4c20d, 0xd62828, 0x2a9d47, 0x1a73e8];
@@ -589,36 +591,60 @@ vec3 seracIce;`)
       this.group.add(line);
     });
 
-    // The summit: a few square metres of snow under heaps of prayer flags and katas.
+    // The summit: a few square metres of snow under years of prayer flags. They come in strings
+    // (blue, white, red, green, yellow, over and over), so they lie in tangled heaps and runs,
+    // the old ones bleached and half drifted over, the newest bright on top.
     const top = this.route.pointAt(this.route.length);
     const up = new THREE.Vector3(0, 1, 0), nrm = { x: 0, y: 1, z: 0 }, nv = new THREE.Vector3();
     const qYaw = new THREE.Quaternion(), qTilt = new THREE.Quaternion();
-    const flagGeo = new THREE.PlaneGeometry(0.3, 0.24).rotateX(-Math.PI / 2);
-    const placed: THREE.Matrix4[] = [];
-    const colours: number[] = [];
-    const flagColour = (k: number) => (this.rng.chance(0.12) ? 0xf5f0e6 : PRAYER_COLOURS[k % PRAYER_COLOURS.length]);
-    // A flag lying flat on the snow, following its slope.
-    const lay = (x: number, z: number, yaw: number, lift: number, k: number) => {
+    const lying: FlagItem[] = [];
+    const strLines: THREE.Vector3[][] = [];
+    const lay = (x: number, z: number, yaw: number, lift: number, colour: number, fade: number, snow: number) => {
       this.route.terrain.normalAt(x, z, nrm, 0.4);
       qTilt.setFromUnitVectors(up, nv.set(nrm.x, nrm.y, nrm.z));
       qYaw.setFromAxisAngle(up, yaw);
       q.copy(qTilt).multiply(qYaw);
-      placed.push(new THREE.Matrix4().compose(new THREE.Vector3(x, this.ground(x, z) + 0.03 + lift, z), q, sc.set(1, 1, 1)));
-      colours.push(flagColour(k));
+      const pos = new THREE.Vector3(x, this.ground(x, z) + 0.02 + lift, z);
+      lying.push({ m: new THREE.Matrix4().compose(pos, q, sc.set(1, 1, 1)), colour, fade, snow });
+      return pos;
     };
-    // The heap on the top itself, then a thinning scatter where the ground is walkable.
-    for (let k = 0; k < 140; k++) {
-      const a = this.rng.range(0, Math.PI * 2), r = Math.sqrt(this.rng.next()) * 1.3;
-      lay(top.x + Math.cos(a) * r, top.z + Math.sin(a) * r, this.rng.range(0, 6.3), (1.3 - r) * 0.12 * this.rng.next(), k);
+    // A string dropped on the snow: a wandering walk, flags every 0.3 m in their order.
+    const dropString = (x: number, z: number, heading: number, count: number, keepIn: number, layer: number) => {
+      const fade = Math.min(1, 0.15 + layer * 0.22 + this.rng.range(0, 0.2));
+      const snow = Math.min(0.85, layer * 0.25 + this.rng.range(0, 0.2));
+      const c0 = Math.floor(this.rng.range(0, 5));
+      const pts: THREE.Vector3[] = [];
+      for (let k = 0; k < count; k++) {
+        heading += this.rng.range(-0.6, 0.6);
+        const dx = x - top.x, dz = z - top.z, r = Math.hypot(dx, dz);
+        if (r > keepIn) heading = Math.atan2(-dx, -dz) + this.rng.range(-0.8, 0.8); // turn back toward the top
+        const nx = x + Math.sin(heading) * 0.3, nz = z + Math.cos(heading) * 0.3;
+        if (this.route.terrain.slopeAt(nx, nz) > 34 && r > 1.2) break; // it would slide off the faces
+        x = nx; z = nz;
+        const lift = Math.max(0, (keepIn - Math.hypot(x - top.x, z - top.z)) * 0.03) * (3 - layer) * 0.35;
+        const pos = lay(x, z, heading + Math.PI / 2 + this.rng.range(-0.35, 0.35), lift, PRAYER_COLOURS[(c0 + k) % 5], fade, snow);
+        pts.push(pos.add(new THREE.Vector3(0, 0.03, 0)));
+      }
+      if (pts.length > 1) strLines.push(pts);
+    };
+    // Oldest layers first and widest; the newest heaped on the top itself.
+    for (let layer = 3; layer >= 0; layer--) {
+      const strings = layer === 0 ? 5 : 4;
+      for (let k = 0; k < strings; k++) {
+        const a = this.rng.range(0, Math.PI * 2), r = this.rng.range(0, 0.8);
+        dropString(top.x + Math.cos(a) * r, top.z + Math.sin(a) * r, this.rng.range(0, 6.3), 18 + Math.floor(this.rng.range(0, 22)), 1.1 + layer * 0.6, layer);
+      }
     }
-    for (let k = 0; k < 160; k++) {
-      const a = this.rng.range(0, Math.PI * 2), r = 1.3 + Math.pow(this.rng.next(), 1.5) * 5;
-      const x = top.x + Math.cos(a) * r, z = top.z + Math.sin(a) * r;
-      if (this.route.terrain.slopeAt(x, z) > 32) continue;
-      lay(x, z, this.rng.range(0, 6.3), 0, k);
+    // A few long runs blown out along the walkable crest.
+    for (let k = 0; k < 4; k++) {
+      const d = this.rng.range(1, 3);
+      this.route.pointAt(this.route.length - d, p);
+      this.route.tangentAt(this.route.length - d, t);
+      const heading = Math.atan2(-t.x, -t.z) + this.rng.range(-0.4, 0.4);
+      dropString(p.x, p.z, heading, 20 + Math.floor(this.rng.range(0, 20)), 7, 2 + (k % 2));
     }
 
-    // Poles on the top carrying strings of flags that run down onto the snow and lie along it.
+    // Poles on the top carrying strings of flags slung between them and down onto the ridge.
     const poleMat = addWear(new THREE.MeshStandardMaterial({ color: 0x9aa3ad, metalness: 0.6, roughness: 0.4 }), { grime: 0.4, scratches: 0.5, scale: 0.4 });
     const poles: THREE.Vector3[] = [];
     for (let k = 0; k < 3; k++) {
@@ -627,14 +653,44 @@ vec3 seracIce;`)
       const base = new THREE.Vector3(x, this.ground(x, z), z);
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.5, 5), poleMat);
       pole.position.set(x, base.y + 0.75, z);
+      pole.rotation.set(this.rng.range(-0.08, 0.08), 0, this.rng.range(-0.08, 0.08));
       this.group.add(pole);
       poles.push(base.add(new THREE.Vector3(0, 1.45, 0)));
     }
+    const hanging: FlagItem[] = [];
+    const hangAlong = (pts: THREE.Vector3[], c0: number, fade: number) => {
+      // Flags tied along a string every ~0.32 m where it is in the air; where it rests on the
+      // snow they lie along it instead.
+      let acc = 0, k = 0;
+      for (let i = 1; i < pts.length; i++) {
+        const a = pts[i - 1], b = pts[i];
+        acc += a.distanceTo(b);
+        if (acc < 0.32) continue;
+        acc = 0;
+        const yaw = Math.atan2(b.x - a.x, b.z - a.z);
+        const colour = PRAYER_COLOURS[(c0 + k++) % 5];
+        const f = Math.min(1, fade + this.rng.range(0, 0.2));
+        if (b.y - this.ground(b.x, b.z) > 0.25) {
+          q.setFromEuler(e.set(0, yaw + Math.PI / 2, 0));
+          hanging.push({ m: new THREE.Matrix4().compose(b.clone(), q, sc.set(1, 1, 1)), colour, fade: f, snow: 0 });
+        } else {
+          lay(b.x, b.z, yaw + Math.PI / 2 + this.rng.range(-0.15, 0.15), 0, colour, f, 0.15);
+        }
+      }
+    };
+    // Pole to pole: short sagging spans.
+    for (let k = 0; k < 3; k++) {
+      const a = poles[k], b = poles[(k + 1) % 3];
+      const pts: THREE.Vector3[] = [];
+      for (let i = 0; i <= 16; i++) {
+        const u = i / 16;
+        pts.push(new THREE.Vector3().lerpVectors(a, b, u).setY(a.y + (b.y - a.y) * u - Math.sin(u * Math.PI) * 0.22 - 0.05 * k));
+      }
+      strLines.push(pts);
+      hangAlong(pts, k * 2, 0.1 + k * 0.15);
+    }
     // Strings run from the pole tops down onto the snow, then lie along the crest beside the trail
     // (following the ridge, not straight lines that would hang off it over the faces).
-    const hanging = new THREE.PlaneGeometry(0.28, 0.3).translate(0, -0.15, 0);
-    const hangM: THREE.Matrix4[] = [], hangC: number[] = [];
-    const line = new THREE.LineBasicMaterial({ color: 0x8a7f72 });
     const strings: [number, number, number][] = [
       // pole, lateral offset from the trail (m), length down the ridge (m)
       [0, -0.75, 34], [1, 0.8, 26], [2, -0.45, 18], [0, 1.1, 12],
@@ -643,7 +699,7 @@ vec3 seracIce;`)
     strings.forEach(([pi, lat, len], si) => {
       const from = poles[pi];
       const pts: THREE.Vector3[] = [from.clone()];
-      for (let d = 0.4; d <= len; d += 0.4) {
+      for (let d = 0.2; d <= len; d += 0.2) {
         this.route.pointAt(this.route.length - d, pt);
         this.route.tangentAt(this.route.length - d, tg);
         // Blend from the pole out onto the line beside the trail over the first couple of metres.
@@ -653,33 +709,17 @@ vec3 seracIce;`)
         const air = from.y - d * 0.9 - d * d * 0.12;
         pts.push(new THREE.Vector3(x, Math.max(g, air), z));
       }
-      this.group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), line));
-      // Flags tied along it every ~0.4 m: hanging where the string is in the air, flat on the snow where it rests.
-      for (let i = 2; i < pts.length; i++) {
-        const a = pts[i - 1], b = pts[i];
-        const yaw = Math.atan2(b.x - a.x, b.z - a.z);
-        if (b.y - this.ground(b.x, b.z) > 0.25) {
-          q.setFromEuler(e.set(0, yaw + Math.PI / 2, this.rng.range(-0.1, 0.1)));
-          hangM.push(new THREE.Matrix4().compose(b.clone(), q, sc.set(1, 1, 1)));
-          hangC.push(flagColour(i + si));
-        } else {
-          lay(b.x, b.z, yaw + this.rng.range(-0.15, 0.15), 0, i + si);
-        }
-      }
+      strLines.push(pts);
+      hangAlong(pts, si, 0.2 + si * 0.12);
     });
-    const flags = new THREE.InstancedMesh(flagGeo, new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, roughness: 1, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }), placed.length);
-    placed.forEach((mm, i) => {
-      flags.setMatrixAt(i, mm);
-      flags.setColorAt(i, col.setHex(colours[i]));
-    });
-    flags.receiveShadow = true;
-    this.group.add(flags);
-    const hang = new THREE.InstancedMesh(hanging, new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, roughness: 1 }), hangM.length);
-    hangM.forEach((mm, i) => {
-      hang.setMatrixAt(i, mm);
-      hang.setColorAt(i, col.setHex(hangC[i]));
-    });
+    const stringMat = new THREE.LineBasicMaterial({ color: 0x7d7468 });
+    for (const pts of strLines) this.group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), stringMat));
+    const lie = flagMesh('lie', lying);
+    lie.receiveShadow = true;
+    this.group.add(lie);
+    const hang = flagMesh('hang', hanging);
     hang.castShadow = true;
+    hang.receiveShadow = true;
     this.group.add(hang);
   }
 }
