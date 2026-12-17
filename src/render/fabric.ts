@@ -9,7 +9,7 @@ export type FabricKind = 'down' | 'ripstop' | 'cordura';
  * puff between stitched seams; tent flies are rip-stop with a square weave and panel seams;
  * packs are coarse cordura. Detail fades out with distance instead of shimmering.
  */
-export function fabricMaterial(color: THREE.ColorRepresentation, kind: FabricKind, opts: THREE.MeshPhysicalMaterialParameters = {}) {
+export function fabricMaterial(color: THREE.ColorRepresentation, kind: FabricKind, opts: THREE.MeshPhysicalMaterialParameters = {}, extra: { panels?: boolean } = {}) {
   const m = new THREE.MeshPhysicalMaterial({
     color,
     roughness: kind === 'down' ? 0.48 : kind === 'ripstop' ? 0.55 : 0.8,
@@ -23,10 +23,18 @@ export function fabricMaterial(color: THREE.ColorRepresentation, kind: FabricKin
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vFabric;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFabric = position;');
+    if (extra.panels) {
+      // The climber's suit: aSuit (tube, direction round it, side) lays out its panels.
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', '#include <common>\nattribute vec4 aSuit;\nvarying vec4 vSuit;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSuit = aSuit;');
+    }
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
 varying vec3 vFabric;
-float fabricH;`)
+${extra.panels ? '#define SUIT_PANELS\nvarying vec4 vSuit;' : ''}
+float fabricH;
+float suitDark = 0.0;`)
       .replace('#include <color_fragment>', `#include <color_fragment>
 {
   vec3 p = vFabric;
@@ -53,7 +61,43 @@ float fabricH;`)
   fabricH = (w.x * w.y + w.y * w.z) * 0.0003 * fade;
   diffuseColor.rgb *= 1.0 + (w.x * w.z) * 0.05 * fade;
 #endif
+#ifdef SUIT_PANELS
+  {
+    // Two-tone like a real 8,000 m suit: dark hard-wearing panels down the sides of the
+    // body, under the arms, over the knees and shins and inside the ankles (where crampons
+    // snag), and a zip up the front. Edges are crisp at any distance.
+    vec2 d = vSuit.yz;
+    float dl = length(d);
+    d = dl > 1e-3 ? d / dl : vec2(0.0, 1.0);
+    float part = vSuit.x, sd = vSuit.w, y = p.y;
+    float aa = 0.5 * (fwidth(d.x) + fwidth(d.y)) + 1e-3;
+    float dark = 0.0, zip = 0.0;
+    if (part < 0.5) {
+      dark = smoothstep(0.8 - aa, 0.8 + aa, abs(d.x)) * smoothstep(0.9, 0.915, y) * (1.0 - smoothstep(1.385, 1.4, y));
+      float fx = fwidth(p.x) + 1e-4;
+      zip = (1.0 - smoothstep(0.0045, 0.0045 + fx, abs(p.x - 0.03))) * step(0.2, d.y) * step(0.87, y) * step(y, 1.6);
+    } else if (part < 1.5) {
+      float shin = smoothstep(0.3 - aa, 0.3 + aa, d.y) * (1.0 - smoothstep(0.6, 0.615, y));
+      float inner = smoothstep(0.5 - aa, 0.5 + aa, -d.x * sd) * (1.0 - smoothstep(0.33, 0.345, y));
+      dark = max(shin, inner);
+    } else {
+      dark = smoothstep(0.55 - aa, 0.55 + aa, -d.x * sd) * smoothstep(1.1, 1.115, y);
+    }
+    // The shoulder yoke and cuffs are marked dark in the vertex colour; same charcoal cloth.
+#ifdef USE_COLOR
+    dark = max(dark, smoothstep(0.5, 0.2, vColor.r));
+#endif
+    suitDark = max(dark, zip);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.011, 0.012, 0.014) * (0.8 + 0.4 * puff), suitDark);
+    fabricH += zip * 0.0025;
+  }
+#endif
 }`)
+      .replace('#include <lights_physical_fragment>', `#include <lights_physical_fragment>
+#ifdef USE_SHEEN
+  // Dark panels and trims are a different, duller cloth: no bright-coloured sheen on them.
+  material.sheenColor *= (1.0 - 0.9 * suitDark) * clamp(dot(diffuseColor.rgb, vec3(0.3, 0.55, 0.15)) * 4.0, 0.08, 1.0);
+#endif`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
 {
   vec3 sx = dFdx(-vViewPosition);
@@ -65,6 +109,6 @@ float fabricH;`)
   normal = normalize(abs(det) * normal - grad);
 }`);
   };
-  m.customProgramCacheKey = () => 'fabric-' + kind;
+  m.customProgramCacheKey = () => 'fabric-' + kind + (extra.panels ? '-panels' : '');
   return m;
 }

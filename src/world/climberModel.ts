@@ -34,9 +34,10 @@ interface Key { y: number; rx: number; zf?: number; zb?: number; w: [number, num
  * back depths can differ), sampled every `step` metres. Down baffles are a small
  * ripple in the radius. Each vertex carries up to three bone weights.
  */
-function loft(keys: Key[], o: { cx: number; cz?: number; seg: number; step: number; baffle: number; amp: number; girth: number }) {
+function loft(keys: Key[], o: { cx: number; cz?: number; seg: number; step: number; baffle: number; amp: number; girth: number; part?: number }) {
   keys = [...keys].sort((a, b) => a.y - b.y);
-  const pos: number[] = [], col: number[] = [], si: number[] = [], sw: number[] = [], idx: number[] = [];
+  const pos: number[] = [], col: number[] = [], si: number[] = [], sw: number[] = [], idx: number[] = [], suit: number[] = [];
+  const part = o.part ?? 0, side = Math.sign(o.cx);
   const cz = o.cz ?? 0;
   const y0 = keys[0].y, y1 = keys[keys.length - 1].y;
   const n = Math.max(2, Math.round((y1 - y0) / o.step));
@@ -55,8 +56,11 @@ function loft(keys: Key[], o: { cx: number; cz?: number; seg: number; step: numb
       shade: lerp(a.shade ?? 1, b.shade ?? 1), w: [...w.entries()].sort((p, q) => q[1] - p[1]).slice(0, 4),
     };
   };
-  const pushV = (x: number, y: number, z: number, shade: number, w: [number, number][]) => {
+  // aSuit: which tube (0 torso, 1 leg, 2 arm), the direction round it (sin, cos; 0 = front)
+  // and the side of the body, so the shader can lay out the suit's panels crisply.
+  const pushV = (x: number, y: number, z: number, shade: number, w: [number, number][], th = 0, centre = false) => {
     pos.push(x, y, z);
+    suit.push(part, centre ? 0 : Math.sin(th), centre ? 0 : Math.cos(th), side);
     col.push(shade, shade, shade);
     const total = w.reduce((s, [, v]) => s + v, 0) || 1;
     for (let k = 0; k < 4; k++) {
@@ -73,7 +77,7 @@ function loft(keys: Key[], o: { cx: number; cz?: number; seg: number; step: numb
     for (let j = 0; j < o.seg; j++) {
       const th = (j / o.seg) * Math.PI * 2;
       const c = Math.cos(th);
-      pushV(o.cx + Math.sin(th) * r.rx * o.girth * ripple, y, cz + c * (c > 0 ? r.zf : r.zb) * o.girth * ripple, r.shade, r.w);
+      pushV(o.cx + Math.sin(th) * r.rx * o.girth * ripple, y, cz + c * (c > 0 ? r.zf : r.zb) * o.girth * ripple, r.shade, r.w, th);
     }
   }
   for (let i = 0; i < n; i++) {
@@ -86,7 +90,7 @@ function loft(keys: Key[], o: { cx: number; cz?: number; seg: number; step: numb
   for (const [ring, y, flip] of [[0, y0, true], [n, y1, false]] as [number, number, boolean][]) {
     const r = at(y);
     const centre = pos.length / 3;
-    pushV(o.cx, y, cz, r.shade, r.w);
+    pushV(o.cx, y, cz, r.shade, r.w, 0, true);
     for (let j = 0; j < o.seg; j++) {
       const a = ring * o.seg + j, b = ring * o.seg + ((j + 1) % o.seg);
       if (flip) idx.push(centre, b, a);
@@ -98,6 +102,7 @@ function loft(keys: Key[], o: { cx: number; cz?: number; seg: number; step: numb
   g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
   g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(si, 4));
   g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(sw, 4));
+  g.setAttribute('aSuit', new THREE.Float32BufferAttribute(suit, 4));
   g.setIndex(idx);
   return g;
 }
@@ -141,7 +146,7 @@ function buildSuit(girth: number) {
       k(-0.56, 0.08, [[K, 1]], 0.078, 0.088),
       k(-0.66, 0.072, [[K, 1]]),
       k(-0.72, 0.064, [[K, 1]]),
-    ], { cx: side * HIP_X, seg: 18, step: 0.014, baffle: 0.09, amp: 0.022, girth }));
+    ], { cx: side * HIP_X, seg: 18, step: 0.014, baffle: 0.09, amp: 0.022, girth, part: 1 }));
     // Yellow insulated gaiter of the double boot, from mid-shin to the ankle.
     gaiters.push(loft([
       k(-0.63, 0.07, [[K, 1]]),
@@ -172,7 +177,7 @@ function buildSuit(girth: number) {
       k(-0.495, 0.058, [[E, 1]]),
       k(-0.5, 0.06, [[E, 1]], DARK),
       k(-0.56, 0.058, [[E, 1]], DARK),
-    ], { cx: side * SHOULDER_X, seg: 14, step: 0.014, baffle: 0.075, amp: 0.02, girth: 0.6 + 0.4 * girth }));
+    ], { cx: side * SHOULDER_X, seg: 14, step: 0.014, baffle: 0.075, amp: 0.02, girth: 0.6 + 0.4 * girth, part: 2 }));
   }
   const suit = mergeGeometries(parts), boots = mergeGeometries(gaiters);
   suit.computeVertexNormals();
@@ -204,7 +209,7 @@ const G = (() => {
     thumb: new THREE.CapsuleGeometry(0.022, 0.04, 3, 8).rotateX(-0.5).translate(0, -0.3, 0.065),
     head: new THREE.SphereGeometry(0.095, 16, 12).translate(0, 0.11, 0.01),
     face: new THREE.SphereGeometry(0.093, 12, 8, -1, 2, 0.95, 1.1).translate(0, 0.11, 0.016),
-    hood: new THREE.SphereGeometry(0.125, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.7).scale(1.02, 1.06, 1.06).translate(0, 0.1, -0.018),
+    hood: new THREE.SphereGeometry(0.125, 18, 12, Math.PI / 2 + 0.85, Math.PI * 2 - 1.7, 0, Math.PI * 0.7).scale(1.02, 1.06, 1.06).translate(0, 0.1, -0.018),
     ruff: new THREE.TorusGeometry(0.09, 0.018, 6, 22).scale(1, 1.15, 0.5).translate(0, 0.1, 0.082),
     helmet: new THREE.SphereGeometry(0.13, 20, 8, 0, Math.PI * 2, 0, Math.PI * 0.45).scale(1, 0.95, 1.06).translate(0, 0.133, -0.004),
     goggles: new THREE.CylinderGeometry(0.105, 0.105, 0.055, 20, 1, true, -1.05, 2.1).translate(0, 0.128, 0.014),
@@ -299,7 +304,13 @@ export class ClimberModel {
     const metal = addWear(mat(0xaab0b8, 0.35, 0.8), { grime: 0.35, scratches: 0.6, scale: 0.25 });
     const fur = mat(0x5f554b, 1);
     const skin = mat(0x7d5540, 0.8);
-    const lens = mat(0x2a3d55, 0.08, 0.4);
+    // Mirrored goggle lenses (gold, blue or fire), with the thin-film colour shift of a coating.
+    const tints = [0xd99a3a, 0x3a78d9, 0xd9583a];
+    const lens = new THREE.MeshPhysicalMaterial({
+      color: tints[((look.suit >> 4) ^ look.helmet) % 3], metalness: 0.9, roughness: 0.06,
+      iridescence: 0.9, iridescenceIOR: 1.8, iridescenceThicknessRange: [250, 650], clearcoat: 1, clearcoatRoughness: 0.03,
+    });
+    this.materials.push(lens);
     const helmet = addWear(mat(look.helmet, 0.35), { grime: 0.25, scratches: 0.45, scale: 0.3 });
     const packM = addWear(fab(look.pack, 'cordura'), { grime: 0.6, scratches: 0, fade: 0.2, scale: 0.5 });
     // Oxygen bottles: painted steel, chipped and scuffed from being dragged over rock.
@@ -412,7 +423,8 @@ export class ClimberModel {
     const skeleton = new THREE.Skeleton(bones);
     const build = look.build ?? ((look.suit ^ (look.pack >> 3) ^ (look.helmet >> 7)) >>> 0) % 3;
     const geo = suitFor([0.94, 1, 1.07][build] ?? 1);
-    const suitSkin = fab(look.suit, 'down');
+    const suitSkin = fabricMaterial(look.suit, 'down', {}, { panels: true });
+    this.materials.push(suitSkin);
     suitSkin.vertexColors = true;
     for (const [g, m] of [[geo.suit, suitSkin], [geo.gaiters, bootYellow]] as const) {
       const mesh = new THREE.SkinnedMesh(g, m);
