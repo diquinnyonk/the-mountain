@@ -69,19 +69,37 @@ export class PostFX {
   private bloom: UnrealBloomPass;
   private grade: ShaderPass;
   private time = 0;
+  /** Distance (m) at which ambient occlusion has faded out. */
+  private aoFar = { value: 180 };
 
   constructor(private renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
     const size = renderer.getDrawingBufferSize(new THREE.Vector2());
     const target = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: 4 });
     this.composer = new EffectComposer(renderer, target);
     this.composer.addPass(new RenderPass(scene, camera));
-    this.composer.addPass(new ShaderPass(SanitizeShader));
     this.gtao = new GTAOPass(scene, camera, size.x, size.y);
     this.gtao.updateGtaoMaterial({
       radius: 1.6, distanceExponent: 1.6, thickness: 2, scale: 1.1, samples: 12, distanceFallOff: 1, screenSpaceRadius: false,
     });
     this.gtao.blendIntensity = 0.85;
+    // Occlusion is contact shading near the camera. Left alone it also darkens mountains
+    // kilometres off, straight through the fog, and dots every distant skyline.
+    this.gtao.gtaoMaterial.uniforms.uAoFar = this.aoFar;
+    this.gtao.gtaoMaterial.fragmentShader = this.gtao.gtaoMaterial.fragmentShader
+      .replace('void main() {', 'uniform float uAoFar;\n\t\tvoid main() {')
+      .replace('gl_FragColor = FRAGMENT_OUTPUT;', 'ao = mix(ao, 1.0, smoothstep(0.35 * uAoFar, uAoFar, -viewPos.z));\n\t\t\tgl_FragColor = FRAGMENT_OUTPUT;');
+    // Nor may the sky take part: its domes are solid geometry, and would shade one another.
+    const pass = this.gtao as unknown as { overrideVisibility(): void };
+    const hide = pass.overrideVisibility.bind(this.gtao);
+    pass.overrideVisibility = () => {
+      hide(); // remembers every object's visibility first, and puts it back after
+      scene.traverse((o) => { if (o.userData.noOcclusion) o.visible = false; });
+      const fog = scene.fog as THREE.FogExp2 | null;
+      this.aoFar.value = Math.min(180, fog ? 0.7 / Math.max(1e-6, fog.density) : 180);
+    };
     this.composer.addPass(this.gtao);
+    // After occlusion, which can itself turn a bad normal into a NaN, and right before bloom.
+    this.composer.addPass(new ShaderPass(SanitizeShader));
     this.bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.22, 0.55, 2.4);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());

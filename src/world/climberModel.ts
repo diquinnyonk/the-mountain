@@ -136,16 +136,18 @@ function buildSuit(girth: number) {
     parts.push(loft([
       k(0.09, 0.06, [[B.hips, 0.85], [T, 0.15]]),
       k(0.04, 0.095, [[B.hips, 0.65], [T, 0.35]]),
-      k(0, 0.112, [[B.hips, 0.45], [T, 0.55]]),
-      k(-0.08, 0.118, [[T, 1]]),
-      k(-0.2, 0.104, [[T, 1]], 0.11),
-      k(-0.32, 0.094, [[T, 1]]),
-      k(-0.4, 0.086, [[T, 0.75], [K, 0.25]]),
-      k(-0.44, 0.084, [[T, 0.5], [K, 0.5]], 0.09),
-      k(-0.48, 0.083, [[T, 0.2], [K, 0.8]]),
-      k(-0.56, 0.08, [[K, 1]], 0.078, 0.088),
-      k(-0.66, 0.072, [[K, 1]]),
-      k(-0.72, 0.064, [[K, 1]]),
+      k(0, 0.114, [[B.hips, 0.45], [T, 0.55]], 0.112, 0.128),
+      k(-0.08, 0.12, [[T, 1]], 0.122, 0.13),
+      k(-0.2, 0.108, [[T, 1]], 0.12, 0.112),
+      k(-0.32, 0.09, [[T, 1]], 0.1, 0.09),
+      // Drawn in above the knee, the padded kneecap standing proud, hollow behind it.
+      k(-0.385, 0.08, [[T, 0.8], [K, 0.2]], 0.086, 0.078),
+      k(-0.44, 0.084, [[T, 0.5], [K, 0.5]], 0.104, 0.07),
+      k(-0.495, 0.078, [[T, 0.15], [K, 0.85]], 0.084, 0.076),
+      // Calf behind, flat shin in front.
+      k(-0.57, 0.082, [[K, 1]], 0.072, 0.1),
+      k(-0.66, 0.07, [[K, 1]], 0.066, 0.08),
+      k(-0.72, 0.062, [[K, 1]]),
     ], { cx: side * HIP_X, seg: 18, step: 0.014, baffle: 0.09, amp: 0.022, girth, part: 1 }));
     // Yellow insulated gaiter of the double boot, from mid-shin to the ankle.
     gaiters.push(loft([
@@ -168,11 +170,12 @@ function buildSuit(girth: number) {
       k(-0.01, 0.084, [[B.spine, 0.3], [S, 0.7]], DARK),
       k(-0.05, 0.081, [[S, 1]], DARK),
       k(-0.06, 0.08, [[S, 1]]),
-      k(-0.17, 0.072, [[S, 1]]),
-      k(-0.25, 0.066, [[S, 0.75], [E, 0.25]]),
-      k(-0.29, 0.065, [[S, 0.5], [E, 0.5]], 1, 0.07),
-      k(-0.33, 0.064, [[S, 0.2], [E, 0.8]]),
-      k(-0.42, 0.06, [[E, 1]]),
+      k(-0.15, 0.077, [[S, 1]]),
+      k(-0.24, 0.063, [[S, 0.8], [E, 0.2]]),
+      k(-0.29, 0.064, [[S, 0.5], [E, 0.5]], 1, 0.076),
+      k(-0.33, 0.062, [[S, 0.2], [E, 0.8]]),
+      k(-0.38, 0.066, [[E, 1]]),
+      k(-0.45, 0.056, [[E, 1]]),
       k(-0.49, 0.057, [[E, 1]]),
       k(-0.495, 0.058, [[E, 1]]),
       k(-0.5, 0.06, [[E, 1]], DARK),
@@ -185,6 +188,30 @@ function buildSuit(girth: number) {
   return { suit, gaiters: boots };
 }
 
+/**
+ * The hood's fur trim: a few hundred tapering tufts fanned out round the opening, longest at
+ * the cheeks, so it frames the face with a soft broken edge.
+ */
+function furRuff(): THREE.BufferGeometry {
+  const pos: number[] = [], nor: number[] = [];
+  const v = new THREE.Vector3(), out = new THREE.Vector3(), side = new THREE.Vector3();
+  const N = 90;
+  for (let row = 0; row < 3; row++) for (let i = 0; i < N; i++) {
+    const h = Math.abs(Math.sin(i * 91.7 + row * 37.1) * 43758.5) % 1, h2 = Math.abs(Math.sin(i * 17.3 + row * 71.9) * 9631.7) % 1;
+    const a = ((i + h * 0.8) / N) * Math.PI * 2;
+    v.set(Math.cos(a) * 0.105, 0.085 + Math.sin(a) * 0.112, 0.066 + row * 0.006);
+    out.set(Math.cos(a) * (0.9 - row * 0.45), Math.sin(a) * (0.9 - row * 0.45), 0.55 + row * 0.35 + (h2 - 0.5) * 0.7).normalize();
+    side.set(-Math.sin(a), Math.cos(a), 0);
+    const len = 0.024 + h * 0.02, w = 0.0055;
+    pos.push(v.x - side.x * w, v.y - side.y * w, v.z, v.x + side.x * w, v.y + side.y * w, v.z, v.x + out.x * len, v.y + out.y * len, v.z + out.z * len);
+    for (let k = 0; k < 3; k++) nor.push(out.x, out.y, out.z);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  return g;
+}
+
 const suitCache = new Map<number, { suit: THREE.BufferGeometry; gaiters: THREE.BufferGeometry }>();
 const suitFor = (girth: number) => {
   let s = suitCache.get(girth);
@@ -194,30 +221,54 @@ const suitFor = (girth: number) => {
 
 // Shared rigid parts: every climber reuses these; only materials differ.
 const G = (() => {
-  const ring = (r: number, t: number) => new THREE.TorusGeometry(r, t, 6, 28).rotateX(Math.PI / 2);
   const tube = (pts: number[][], r: number) => new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.map((p) => new THREE.Vector3(p[0], p[1], p[2]))), 16, r, 5);
   const strap = (side: number) => tube([[0.1 * side, 0.5, -0.12], [0.13 * side, 0.555, 0], [0.12 * side, 0.5, 0.125], [0.11 * side, 0.38, 0.158], [0.1 * side, 0.22, 0.16]], 0.016);
+  // Several simple shapes as one mesh, so detail costs triangles and not draw calls.
+  const join = (...gs: THREE.BufferGeometry[]) => mergeGeometries(gs.map((g) => (g.index ? g.toNonIndexed() : g)))!;
   return {
-    harness: ring(1, 0.11),
-    legLoop: ring(0.125, 0.016),
+    // Flat webbing, not tube.
+    harness: new THREE.CylinderGeometry(1, 1, 0.2, 32, 1, true),
+    legLoop: new THREE.CylinderGeometry(0.136, 0.131, 0.034, 28, 1, true),
     // Double boot: a rounded black shell with a defined toe and heel, sole and crampon.
-    boot: new RoundedBoxGeometry(0.128, 0.13, 0.29, 2, 0.045).translate(0, -0.03, 0.045),
+    boot: join(
+      new RoundedBoxGeometry(0.118, 0.105, 0.2, 3, 0.045).translate(0, -0.035, 0.0), // heel and instep
+      new THREE.SphereGeometry(1, 16, 10).scale(0.061, 0.052, 0.095).translate(0, -0.047, 0.1), // toe box
+      new THREE.CylinderGeometry(0.056, 0.066, 0.07, 16).rotateX(-0.12).translate(0, 0.012, -0.012), // ankle
+      ...[0.035, 0.065, 0.095].map((z, i) => new THREE.BoxGeometry(0.07, 0.007, 0.012).rotateX(0.5).translate(0, 0.018 - i * 0.008, z)), // laces under the cover
+    ),
     welt: new RoundedBoxGeometry(0.135, 0.028, 0.305, 2, 0.012).translate(0, -0.09, 0.045),
-    crampon: new THREE.BoxGeometry(0.115, 0.018, 0.28).translate(0, -0.112, 0.045),
+    crampon: join(
+      ...[-0.045, 0.045].map((x) => new THREE.BoxGeometry(0.014, 0.012, 0.25).translate(x, -0.109, 0.045)),
+      ...[-0.06, 0.02, 0.1].map((z) => new THREE.BoxGeometry(0.1, 0.01, 0.016).translate(0, -0.109, z)),
+      ...[-0.065, 0.0, 0.065, 0.13].flatMap((z) => [-0.045, 0.045].map((x) => new THREE.ConeGeometry(0.009, 0.036, 4).rotateX(Math.PI).translate(x, -0.13, z))),
+      ...[-0.028, 0.028].map((x) => new THREE.ConeGeometry(0.009, 0.055, 4).rotateX(Math.PI / 2 + 0.35).translate(x, -0.112, 0.205)), // front points
+    ),
     // Big down mitten with a separate thumb.
-    mitten: new THREE.SphereGeometry(1, 14, 10).scale(0.058, 0.088, 0.07).translate(0, -0.33, 0.012),
+    mitten: join(
+      new RoundedBoxGeometry(0.07, 0.13, 0.105, 4, 0.034).rotateX(-0.18).translate(0, -0.335, 0.016),
+      new THREE.CylinderGeometry(0.066, 0.052, 0.085, 16).translate(0, -0.255, 0), // gauntlet over the cuff
+      new THREE.TorusGeometry(0.054, 0.007, 6, 18).rotateX(Math.PI / 2).translate(0, -0.292, 0), // wrist cinch
+    ),
     thumb: new THREE.CapsuleGeometry(0.022, 0.04, 3, 8).rotateX(-0.5).translate(0, -0.3, 0.065),
     head: new THREE.SphereGeometry(0.095, 16, 12).translate(0, 0.11, 0.01),
     face: new THREE.SphereGeometry(0.093, 12, 8, -1, 2, 0.95, 1.1).translate(0, 0.11, 0.016),
     hood: new THREE.SphereGeometry(0.125, 18, 12, Math.PI / 2 + 0.85, Math.PI * 2 - 1.7, 0, Math.PI * 0.7).scale(1.02, 1.06, 1.06).translate(0, 0.1, -0.018),
-    ruff: new THREE.TorusGeometry(0.09, 0.018, 6, 22).scale(1, 1.15, 0.5).translate(0, 0.1, 0.082),
+    ruff: furRuff(),
     helmet: new THREE.SphereGeometry(0.13, 20, 8, 0, Math.PI * 2, 0, Math.PI * 0.45).scale(1, 0.95, 1.06).translate(0, 0.133, -0.004),
-    goggles: new THREE.CylinderGeometry(0.105, 0.105, 0.055, 20, 1, true, -1.05, 2.1).translate(0, 0.128, 0.014),
+    goggles: new THREE.CylinderGeometry(0.113, 0.108, 0.066, 24, 1, true, -0.95, 1.9).translate(0, 0.124, 0.016),
+    gFrame: join(...[0.158, 0.09].map((y) => new THREE.TorusGeometry(y > 0.1 ? 0.114 : 0.109, 0.007, 6, 24, 1.96).rotateX(Math.PI / 2).rotateY(-Math.PI / 2 + 0.98).translate(0, y, 0.016))),
     gStrap: new THREE.TorusGeometry(0.131, 0.008, 4, 28).rotateX(Math.PI / 2).translate(0, 0.145, -0.004),
     mask: new THREE.SphereGeometry(0.05, 12, 8).scale(1, 0.95, 0.85).translate(0, 0.063, 0.097),
     lamp: new THREE.BoxGeometry(0.045, 0.032, 0.028).translate(0, 0.188, 0.125),
-    pack: new RoundedBoxGeometry(0.3, 0.5, 0.19, 3, 0.06),
-    lid: new RoundedBoxGeometry(0.27, 0.08, 0.17, 2, 0.035),
+    pack: join(
+      new RoundedBoxGeometry(0.29, 0.5, 0.18, 4, 0.06),
+      new RoundedBoxGeometry(0.19, 0.27, 0.05, 3, 0.024).translate(0, -0.06, -0.1), // front pocket
+      ...[-1, 1].map((d) => new RoundedBoxGeometry(0.05, 0.17, 0.12, 3, 0.022).translate(d * 0.15, -0.15, 0)), // side pockets
+    ),
+    lid: join(
+      new RoundedBoxGeometry(0.29, 0.1, 0.2, 4, 0.045),
+      new THREE.TorusGeometry(0.028, 0.006, 5, 12, Math.PI).translate(0, 0.045, 0.07), // haul loop
+    ),
     packBand: new THREE.BoxGeometry(0.31, 0.022, 0.02),
     strapL: strap(-1),
     strapR: strap(1),
@@ -226,7 +277,11 @@ const G = (() => {
     regulator: new THREE.CylinderGeometry(0.02, 0.02, 0.07, 8),
     hose: tube([[0.1, 0.67, -0.21], [0.2, 0.66, -0.08], [0.16, 0.62, 0.08], [0.03, 0.625, 0.12]], 0.011),
     axeShaft: new THREE.CylinderGeometry(0.012, 0.012, 0.62, 6).translate(0, -0.27, 0),
-    axeHead: new THREE.BoxGeometry(0.04, 0.03, 0.26).translate(0, 0.03, 0.03),
+    axeHead: join(
+      tube([[0, 0.035, -0.02], [0, 0.038, 0.07], [0, 0.015, 0.15], [0, -0.025, 0.2]], 0.009).scale(0.6, 1, 1), // drooped pick
+      new THREE.BoxGeometry(0.055, 0.008, 0.075).rotateX(-0.25).translate(0, 0.028, -0.07), // adze
+      new THREE.BoxGeometry(0.02, 0.032, 0.05).translate(0, 0.03, 0),
+    ),
     pole: new THREE.CylinderGeometry(0.009, 0.007, 1.1, 5).translate(0, -0.5, 0),
     basket: new THREE.CylinderGeometry(0.04, 0.04, 0.008, 8).translate(0, -0.97, 0),
   };
@@ -298,11 +353,13 @@ export class ClimberModel {
       return m;
     };
     const suit = fab(look.suit, 'down');
+    suit.side = THREE.DoubleSide; // the hood is open: its lining shows
     const black = mat(0x1c1d21, 0.8);
     const sole = mat(0x2a2b2f, 0.9);
     const bootYellow = mat(0xf2b705, 0.45);
     const metal = addWear(mat(0xaab0b8, 0.35, 0.8), { grime: 0.35, scratches: 0.6, scale: 0.25 });
-    const fur = mat(0x5f554b, 1);
+    const fur = mat(0x7a6b5a, 1);
+    fur.side = THREE.DoubleSide;
     const skin = mat(0x7d5540, 0.8);
     // Mirrored goggle lenses (gold, blue or fire), with the thin-film colour shift of a coating.
     const tints = [0xd99a3a, 0x3a78d9, 0xd9583a];
@@ -315,7 +372,8 @@ export class ClimberModel {
     const packM = addWear(fab(look.pack, 'cordura'), { grime: 0.6, scratches: 0, fade: 0.2, scale: 0.5 });
     // Oxygen bottles: painted steel, chipped and scuffed from being dragged over rock.
     const orange = addWear(mat(0xe8711e, 0.4, 0.2), { grime: 0.35, scratches: 0.5, chips: 0.7, scale: 0.3 });
-    const harness = mat(0x2b4a7a, 0.7);
+    const harness = mat(0x24406e, 0.8);
+    harness.side = THREE.DoubleSide;
     this.lampMat = mat(0x333333, 0.3);
 
     const add = (parent: THREE.Object3D, geo: THREE.BufferGeometry, m: THREE.Material, opts: { pos?: number[]; scale?: number[]; rot?: number[]; detail?: boolean; shadow?: boolean } = {}) => {
@@ -376,6 +434,7 @@ export class ClimberModel {
     add(this.neck, G.ruff, fur, { detail: true });
     add(this.neck, G.helmet, helmet);
     add(this.neck, G.goggles, lens);
+    add(this.neck, G.gFrame, black, { detail: true });
     add(this.neck, G.gStrap, black, { detail: true });
     const mask = add(this.neck, G.mask, black);
     this.o2Parts.push(mask);

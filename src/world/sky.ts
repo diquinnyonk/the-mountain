@@ -31,12 +31,16 @@ export class SkySystem {
   /** Ray-marched sea of cloud (high quality); the flat textured sea is the fallback. */
   clouds: CloudLayer | null = null;
   private lastUtc = 0;
+  private snapA = new THREE.Vector3();
+  private snapB = new THREE.Vector3();
+  private snapC = new THREE.Vector3();
   private envScene: THREE.Scene | null = null;
   private groundRad = new THREE.Color();
   /** How much of the hemisphere light's sky fill the environment map takes over (tuned by eye). */
   static readonly ENV_TAKEOVER = 0.75;
 
   constructor() {
+    this.group.userData.noOcclusion = true;
     this.sky.scale.setScalar(80000);
     const u = this.sky.material.uniforms;
     u.turbidity.value = 1.2;
@@ -76,9 +80,10 @@ export class SkySystem {
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
     const sc = this.sun.shadow.camera;
-    sc.left = -70; sc.right = 70; sc.top = 70; sc.bottom = -70; sc.near = 1; sc.far = 1200;
-    this.sun.shadow.bias = -0.0006;
-    this.sun.shadow.normalBias = 0.04;
+    sc.left = -70; sc.right = 70; sc.top = 70; sc.bottom = -70; sc.near = 350; sc.far = 850;
+    // The bias is a fraction of the 500 m depth range: about 4 cm, so shadows meet the boots.
+    this.sun.shadow.bias = -0.00008;
+    this.sun.shadow.normalBias = 0.05;
     this.group.add(this.sun, this.sun.target, this.hemi);
   }
 
@@ -118,15 +123,21 @@ export class SkySystem {
     // blue sky light that would wash it out is weak. Strongest with the sun a few degrees up.
     const glow = smoothstep(-2.5, 1.5, elevation) * (1 - smoothstep(3, 20, elevation)) * dim;
     this.alpenglow = glow;
-    this.sun.intensity = lerp(0.06, 3.2, day) * dim * (1 + 0.9 * glow);
-    this.sun.color.setHSL(lerp(0.6, 0.11, day), lerp(0.3, 0.1, day), lerp(0.75, 0.97, day));
+    this.sun.intensity = lerp(0.34, 3.2, day) * dim * (1 + 0.9 * glow);
+    this.sun.color.setHSL(lerp(0.6, 0.11, day), lerp(0.6, 0.1, day), lerp(0.72, 0.97, day));
     this.sun.color.lerp(ALPENGLOW, glow);
     const dir = elevation > -4 ? this.sunDir : moonDir;
-    this.sun.position.copy(focus).addScaledVector(dir, 600);
+    // Move the shadow box in whole shadow texels, so edges don't crawl as the climber walks.
+    const texel = 140 / this.sun.shadow.mapSize.x;
+    const right = this.snapA.set(0, 1, 0).cross(dir).normalize(), up = this.snapB.copy(dir).cross(right);
+    const at = this.snapC.copy(focus);
+    at.addScaledVector(right, Math.round(focus.dot(right) / texel) * texel - focus.dot(right));
+    at.addScaledVector(up, Math.round(focus.dot(up) / texel) * texel - focus.dot(up));
+    this.sun.position.copy(at).addScaledVector(dir, 600);
     terrainSunUniforms.uTsSunDir.value.copy(dir);
-    this.sun.target.position.copy(focus);
+    this.sun.target.position.copy(at);
     // Overcast light is diffuse, not dark: what the sun loses comes back as sky light, so snow stays white.
-    this.hemi.intensity = lerp(0.05, 0.7, day) * (0.6 + 0.4 * dim) + (1 - dim) * 1.1 * day + storm * 0.25 * day;
+    this.hemi.intensity = lerp(0.22, 0.7, day) * (0.6 + 0.4 * dim) + (1 - dim) * 1.1 * day + storm * 0.25 * day;
     this.hemi.color.setHSL(0.6, 0.4 * (1 - storm), lerp(0.25, 0.8, day));
     this.hemi.color.lerp(DAWN_SKY, glow * 0.8);
     this.hemi.intensity *= 1 - 0.45 * glow;
@@ -142,6 +153,7 @@ export class SkySystem {
 
     // Stars come out through nautical twilight and the Milky Way by astronomical night.
     const night = 1 - smoothstep(-16, -4, elevation);
+    haze.night.value = 1 - smoothstep(-6, 1, elevation);
     this.skyUniforms.uNight.value = 1 - smoothstep(-14, -3, elevation);
     this.stars.update(utcMs, camera.position, night * (1 - cloud) * (1 - storm), performance.now() / 1000);
     const oc = this.overcast.material as THREE.MeshBasicMaterial;
@@ -170,6 +182,10 @@ export class SkySystem {
     this.fog.color.setHSL(0.59, lerp(0.34, 0.06, storm), fogDay);
     // Warm haze toward the horizon at sunrise and sunset.
     this.fog.color.lerp(DAWN_HAZE.clone().multiplyScalar(fogDay * 1.15), this.alpenglow * 0.55);
+    // In a whiteout there is no skyline: the overcast closes in to the colour of the fog itself.
+    const white = smoothstep(5000, 400, vis);
+    oc.color.lerp(this.fog.color, white);
+    oc.opacity = Math.max(oc.opacity, white);
     // Thin air high on the mountain: a darker, deeper blue sky with less haze.
     const high = smoothstep(5000, 8800, focus.y);
     // Sunlight scattered forward in the haze: far ridges toward a low sun glow warm.

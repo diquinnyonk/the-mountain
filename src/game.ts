@@ -102,7 +102,9 @@ export class Game {
     this.sky.stars.setPixelRatio(this.renderer.getPixelRatio());
     if (pickQuality(touch) === 'high') {
       this.post = new PostFX(this.renderer, this.scene, this.camera);
+      this.snow.hdr = true;
       this.sky.attachEnvironment(this.renderer, this.scene);
+      if (!touch) this.sky.sun.shadow.mapSize.set(4096, 4096);
       this.cloudSteps = touch ? 24 : 40;
       this.sky.attachVolumetricClouds(this.cloudSteps);
       this.adaptive = new AdaptiveQuality(!qualityForced());

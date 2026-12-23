@@ -8,7 +8,11 @@ import { fabricMaterial } from '../render/fabric';
 import { addWear, ropeWearColours, wearTexture } from '../render/wear';
 import { haze } from '../render/haze';
 import { rockGeometry, rockSurface } from '../render/rock';
+import { rockReliefTexture } from '../render/groundTextures';
+import { seracGeometry } from '../render/serac';
 import { flagMesh } from '../render/prayerFlag';
+import { ropeMesh, ROPE_INDICES } from '../render/rope';
+import { addTentGlow } from '../render/tentGlow';
 
 type FlagItem = { m: THREE.Matrix4; colour: number; fade: number; snow: number };
 
@@ -21,7 +25,7 @@ const TENT_COLOURS = [0xf4b400, 0xff7a1a, 0xd93025, 0x1a73e8, 0x34a853, 0xffd54f
  */
 export class Features {
   readonly group = new THREE.Group();
-  private ropeLines: { line: THREE.Line; s0: number; spacing: number; count: number }[] = [];
+  private ropeLines: { line: THREE.Mesh; s0: number; spacing: number; count: number }[] = [];
   private anchors: { mesh: THREE.InstancedMesh; ss: number[] }[] = [];
   readonly ladderMeshes: THREE.Object3D[] = [];
   private rng = new Rng('features');
@@ -40,7 +44,7 @@ export class Features {
   setRopesFixedTo(s: number) {
     for (const r of this.ropeLines) {
       const n = Math.max(0, Math.min(r.count, Math.floor((s - r.s0) / r.spacing)));
-      r.line.geometry.setDrawRange(0, n);
+      r.line.geometry.setDrawRange(0, Math.max(0, n - 1) * ROPE_INDICES);
       r.line.visible = n > 1;
     }
     for (const a of this.anchors) {
@@ -123,7 +127,7 @@ diffuseColor.a *= edge * (0.55 + 0.3 * print);`);
     this.layout.ropes.forEach((span, ri) => {
       const spacing = 1.5;
       const count = Math.floor((span.s1 - span.s0) / spacing);
-      const pos = new Float32Array(count * 3);
+      const pts: THREE.Vector3[] = [];
       const p = new THREE.Vector3(), t = new THREE.Vector3();
       const anchorEvery = 40;
       for (let k = 0; k < count; k++) {
@@ -133,12 +137,9 @@ diffuseColor.a *= edge * (0.55 + 0.3 * print);`);
         const x = p.x - t.z * 0.7, z = p.z + t.x * 0.7;
         const u = ((s - span.s0) % anchorEvery) / anchorEvery;
         const sag = Math.sin(u * Math.PI) * 0.45;
-        pos[k * 3] = x; pos[k * 3 + 1] = this.ground(x, z) + 0.95 - sag; pos[k * 3 + 2] = z;
+        pts.push(new THREE.Vector3(x, this.ground(x, z) + 0.95 - sag, z));
       }
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-      geo.setAttribute('color', new THREE.BufferAttribute(ropeWearColours(colours[ri % colours.length], count, anchorEvery / spacing, `rope${ri}`), 3));
-      const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ vertexColors: true }));
+      const line = ropeMesh([pts], { radius: 0.0075, colors: ropeWearColours(colours[ri % colours.length], count, anchorEvery / spacing, `rope${ri}`) });
       line.frustumCulled = false;
       this.group.add(line);
       this.ropeLines.push({ line, s0: span.s0, spacing, count });
@@ -303,17 +304,20 @@ void main() {
       for (let k = 0; k <= Math.floor(len / 0.3); k++) parts.push(rung.clone().translate(0, 0, -len / 2 + k * 0.3));
       g.add(new THREE.Mesh(mergeGeometries(parts), metal));
       // Handlines either side, the ones you clip into.
-      const lines: THREE.Vector3[] = [];
+      const lines: THREE.Vector3[][] = [];
       for (const side of [-0.6, 0.6]) {
-        lines.push(new THREE.Vector3(side, 1.0, -len / 2 - 1), new THREE.Vector3(side, 0.85, 0));
-        lines.push(new THREE.Vector3(side, 0.85, 0), new THREE.Vector3(side, 1.0, len / 2 + 1));
+        lines.push(Array.from({ length: 13 }, (_, k) => {
+          const u = k / 6 - 1;
+          return new THREE.Vector3(side, 0.85 + 0.15 * u * u, u * (len / 2 + 1));
+        }));
       }
-      g.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(lines), new THREE.LineBasicMaterial({ color: 0xf4c20d })));
+      const hand = ropeMesh(lines, { radius: 0.0075, color: 0xf4c20d });
+      g.add(hand);
       const y0 = this.route.altitudeAt(lad.s - len / 2), y1 = this.route.altitudeAt(lad.s + len / 2);
       g.position.set(p.x, Math.max(y0, y1, p.y) + 0.12, p.z);
       g.rotation.y = Math.atan2(t.x, t.z);
       g.rotateX(-Math.atan2(y1 - y0, len) * 0.5);
-      g.traverse((o) => (o.castShadow = true));
+      g.traverse((o) => (o.castShadow = o !== hand));
       this.group.add(g);
       this.ladderMeshes.push(g);
     }
@@ -334,31 +338,12 @@ void main() {
 
   private buildSeracs() {
     const L = this.layout.landmarks;
-    // A serac is a tower of glacier ice: near-vertical walls, a slumped snow cap, fractured
-    // edges. Start from a subdivided box, taper it, and break its faces with deterministic noise.
-    const geo = new THREE.BoxGeometry(1, 1, 1, 3, 5, 3).toNonIndexed();
-    const pa = geo.getAttribute('position');
-    const jit = (x: number, y: number, z: number, k: number) => {
-      const v = Math.sin(x * 12.9898 + y * 78.233 + z * 37.719 + k * 11.1) * 43758.5453;
-      return v - Math.floor(v) - 0.5;
-    };
-    for (let i = 0; i < pa.count; i++) {
-      const x = pa.getX(i), y = pa.getY(i), z = pa.getZ(i);
-      // Same corner, same jitter, so the broken faces stay watertight.
-      const taper = 1 - (y + 0.5) * 0.28;
-      const cap = y > 0.49 ? 0.12 * (1 - 4 * (x * x + z * z)) : 0;
-      pa.setXYZ(i,
-        (x + jit(x, y, z, 1) * 0.16) * taper,
-        y + 0.5 + jit(x, y, z, 2) * 0.12 + cap,
-        (z + jit(x, y, z, 3) * 0.16) * taper + (y + 0.5) * 0.12);
-    }
-    // The unit box is half the size of the old icosahedron the placement sizes were tuned for.
-    geo.scale(1.8, 1.7, 1.8);
-    geo.computeVertexNormals();
+    const geos = [0, 1, 2].map((v) => seracGeometry(`serac${v}`));
     // Walls: blue glacier ice with horizontal annual layers, deepest blue low in the cracks.
     // Anything facing up holds snow.
-    const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.3, metalness: 0, flatShading: true });
+    const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.3, metalness: 0 });
     mat.onBeforeCompile = (sh) => {
+      sh.uniforms.uRelief = { value: rockReliefTexture() };
       sh.uniforms.uGrain = { value: wearTexture() };
       sh.uniforms.uSunDirI = { value: haze.dir };
       sh.uniforms.uSunI = { value: haze.sun };
@@ -367,16 +352,14 @@ void main() {
         .replace('#include <project_vertex>', '#include <project_vertex>\nvSeracW = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;');
       sh.fragmentShader = sh.fragmentShader
         .replace('#include <common>', `#include <common>
-uniform sampler2D uGrain;
+uniform sampler2D uGrain, uRelief;
 uniform vec3 uSunDirI, uSunI;
 varying vec3 vSeracW;
 float seracUp;
-vec3 seracIce;`)
+vec3 seracIce, seracGrad;`)
         .replace('#include <color_fragment>', `#include <color_fragment>
 {
-  // Facet normal from view-space position (small numbers near the camera; world
-  // coordinates here are thousands of metres and their derivatives are noisy), turned to world.
-  vec3 fn = normalize((vec4(normalize(cross(dFdx(vViewPosition), dFdy(vViewPosition))), 0.0) * viewMatrix).xyz);
+  vec3 fn = normalize((vec4(normalize(vNormal), 0.0) * viewMatrix).xyz);
   // Two wall projections blended by the facet's facing (a projection along the facet
   // normal multiplies tiny normal jitter by large world coordinates and sparkles).
   float wx = clamp(abs(fn.x) / (abs(fn.x) + abs(fn.z) + 1e-4), 0.0, 1.0);
@@ -394,12 +377,26 @@ vec3 seracIce;`)
   ice = mix(ice, vec3(0.16, 0.4, 0.62), frac * 0.75);
   float low = 1.0 - clamp((vSeracW.y - floor(vSeracW.y / 40.0) * 40.0) / 6.0, 0.0, 1.0);
   ice *= 1.0 - 0.2 * low;
+  // Fractured, melt-worn faces: relief at two scales. The cracks hold deeper blue.
+  vec4 g1 = mix(texture2D(uRelief, vSeracW.xy / 9.0), texture2D(uRelief, vSeracW.zy / 9.0 + 0.5), wx);
+  vec4 g2 = mix(texture2D(uRelief, vSeracW.xy / 2.3 + 0.3), texture2D(uRelief, vSeracW.zy / 2.3 + 0.8), wx);
+  vec2 g = (g1.gb * 2.0 - 1.0) * 0.5 + (g2.gb * 2.0 - 1.0) * 0.25;
+  seracGrad = vec3(g.x * (1.0 - wx), g.y, g.x * wx);
+  ice = mix(ice * vec3(0.5, 0.72, 0.88), ice, 0.35 + 0.65 * g1.a * g2.a);
+  ice *= 0.86 + 0.28 * g1.r;
   seracIce = ice;
   // Snow on anything facing up, its edge broken and drifted.
-  seracUp = smoothstep(0.4, 0.7, fn.y + (n2 - 0.5) * 0.35);
+  seracUp = smoothstep(0.4, 0.7, fn.y + (n2 - 0.5) * 0.35 + (0.5 - g1.r) * 0.35 - g1.b * 0.3 + 0.15);
+  seracGrad *= 1.0 - 0.8 * seracUp;
   diffuseColor.rgb *= mix(ice, vec3(0.92, 0.95, 0.98), seracUp);
 }`)
         .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(0.16, 0.85, seracUp);')
+        .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+{
+  vec3 rn = normalize((vec4(normal, 0.0) * viewMatrix).xyz);
+  rn = normalize(rn - (seracGrad - rn * dot(seracGrad, rn)));
+  normal = normalize((viewMatrix * vec4(rn, 0.0)).xyz);
+}`)
         .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
 {
   // Light through the ice: looking toward the sun, thin walls glow blue-green.
@@ -429,15 +426,18 @@ vec3 seracIce;`)
         placements.push(new THREE.Matrix4().compose(new THREE.Vector3(x, this.ground(x, z) - size * 0.35, z), q, sc));
       }
     }
-    const mesh = new THREE.InstancedMesh(geo, mat, placements.length);
     const tone = new THREE.Color();
-    placements.forEach((m, i) => {
-      mesh.setMatrixAt(i, m);
-      mesh.setColorAt(i, tone.setScalar(this.rng.range(0.88, 1.04)));
+    geos.forEach((geo, v) => {
+      const mine = placements.filter((_, i) => i % geos.length === v);
+      const mesh = new THREE.InstancedMesh(geo, mat, mine.length);
+      mine.forEach((m, i) => {
+        mesh.setMatrixAt(i, m);
+        mesh.setColorAt(i, tone.setScalar(this.rng.range(0.88, 1.04)));
+      });
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      this.group.add(mesh);
     });
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    this.group.add(mesh);
   }
 
   private buildCamps() {
@@ -450,7 +450,7 @@ vec3 seracIce;`)
     const q = new THREE.Quaternion(), qy = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
     const nrm = { x: 0, y: 1, z: 0 }, nv = new THREE.Vector3();
     const placements: { m: THREE.Matrix4; c: number }[] = [];
-    const guyPts: THREE.Vector3[] = [];
+    const guys: THREE.Vector3[][] = [];
     for (const camp of this.layout.camps) {
       const [n, along, across] = counts[camp.id] ?? [10, 50, 30];
       for (let k = 0; k < n; k++) {
@@ -471,7 +471,7 @@ vec3 seracIce;`)
         for (const [a, b] of parts.guys) {
           const pa = a.clone().applyMatrix4(m), pb = b.clone().applyMatrix4(m);
           pb.y = this.ground(pb.x, pb.z) + 0.02;
-          guyPts.push(pa, pb);
+          guys.push([pa, pb]);
         }
       }
     }
@@ -488,12 +488,11 @@ vec3 seracIce;`)
       return mesh;
     };
     // Tents that have stood through a season: sun-faded, grimy low down, scuffed poles.
-    inst(parts.fly, addWear(fabricMaterial(0xffffff, 'ripstop', { side: THREE.DoubleSide }), { grime: 0.4, scratches: 0, fade: 0.3, scale: 1.2 }), (i) => placements[i].c);
+    inst(parts.fly, addTentGlow(addWear(fabricMaterial(0xffffff, 'ripstop', { side: THREE.DoubleSide }), { grime: 0.4, scratches: 0, fade: 0.3, scale: 1.2 })), (i) => placements[i].c);
     inst(parts.poles, addWear(new THREE.MeshStandardMaterial({ color: 0x3a3d42, roughness: 0.4, metalness: 0.6 }), { grime: 0.3, scratches: 0.6, scale: 0.4 }));
     inst(parts.door, addWear(new THREE.MeshStandardMaterial({ color: 0x23262b, roughness: 0.8, side: THREE.DoubleSide }), { grime: 0.5, scratches: 0, fade: 0.2, scale: 0.8 }));
     inst(parts.drift, new THREE.MeshStandardMaterial({ color: 0xe8edf3, roughness: 0.95 }));
-    const lines = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(guyPts), new THREE.LineBasicMaterial({ color: 0xd8c27a }));
-    this.group.add(lines);
+    this.group.add(ropeMesh(guys, { radius: 0.003, color: 0xd8c27a }));
 
     // Base Camp puja chorten with prayer flag lines radiating from it.
     const bc = this.layout.landmarks.bc;
@@ -539,7 +538,7 @@ vec3 seracIce;`)
       items.push({ m: new THREE.Matrix4().compose(mid, q, one), colour: PRAYER_COLOURS[k % 5], fade: Math.min(1, age + this.rng.range(0, 0.3)), snow: 0 });
     }
     this.group.add(flagMesh('hang', items));
-    this.group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0x6e665c })));
+    this.group.add(ropeMesh([pts], { radius: 0.004, color: 0x6e665c }));
   }
 
   private buildHillaryStep() {
@@ -587,8 +586,7 @@ vec3 seracIce;`)
         const x = p.x - t.z * (off + wob), z = p.z + t.x * (off + wob);
         pts.push(new THREE.Vector3(x, this.ground(x, z) + 0.04, z));
       }
-      const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: c }));
-      this.group.add(line);
+      this.group.add(ropeMesh([pts], { radius: 0.006, color: c }));
     });
 
     // The summit: a few square metres of snow under years of prayer flags. They come in strings
@@ -712,8 +710,7 @@ vec3 seracIce;`)
       strLines.push(pts);
       hangAlong(pts, si, 0.2 + si * 0.12);
     });
-    const stringMat = new THREE.LineBasicMaterial({ color: 0x7d7468 });
-    for (const pts of strLines) this.group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), stringMat));
+    this.group.add(ropeMesh(strLines, { radius: 0.0035, color: 0x7d7468 }));
     const lie = flagMesh('lie', lying);
     lie.receiveShadow = true;
     this.group.add(lie);

@@ -87,12 +87,22 @@ describe('summit ridge mesh', () => {
     expect(max).toBeLessThan(count);
     const pos = mesh.geometry.getAttribute('position').array as Float32Array;
     expect(pos.every((v) => Number.isFinite(v))).toBe(true);
-    // No triangle may float above the real ground (you'd see its underside as a ceiling).
+    // By the trail, or where the strip folds over itself, no triangle may float above the real
+    // ground (you'd see its underside as a ceiling). Out on the faces one may bridge a rock step.
+    const signs = [0, 0];
+    const turn = (c: number[]) => (pos[c[1]] - pos[c[0]]) * (pos[c[2] + 2] - pos[c[0] + 2]) - (pos[c[1] + 2] - pos[c[0] + 2]) * (pos[c[2]] - pos[c[0]]);
+    for (let i = 0; i < idx.length; i += 3) signs[turn([idx[i] * 3, idx[i + 1] * 3, idx[i + 2] * 3]) > 0 ? 1 : 0]++;
+    const facing = signs[1] > signs[0] ? 1 : -1;
     for (let i = 0; i < idx.length; i += 3) {
       const c = [0, 1, 2].map((k) => idx[i + k] * 3);
       const cx = (pos[c[0]] + pos[c[1]] + pos[c[2]]) / 3, cy = (pos[c[0] + 1] + pos[c[1] + 1] + pos[c[2] + 1]) / 3, cz = (pos[c[0] + 2] + pos[c[1] + 2] + pos[c[2] + 2]) / 3;
-      expect(cy - terrain.heightAt(cx, cz)).toBeLessThan(0.7);
+      const strict = turn(c) * facing <= 0 || terrain.routeDistance(cx, cz) <= 5;
+      expect(cy - terrain.heightAt(cx, cz)).toBeLessThan(strict ? 0.7 : 3.01);
     }
+    // And hardly any are dropped: each one is a hole in the mountain.
+    const cols = 73, rows = (count - (count % (cols + 2))) / (cols + 2);
+    expect(count % (cols + 2)).toBe(0);
+    expect(idx.length / 3).toBeGreaterThan(0.985 * (rows - 1) * (cols - 1) * 2);
   });
   it('the ground has no steps or holes where the summit ridge begins', () => {
     // A hole 10 m deep once opened where the ridge sculpt took over from the DEM.

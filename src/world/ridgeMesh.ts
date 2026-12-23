@@ -8,7 +8,7 @@ import { Noise2 } from './noise';
 const noise = new Noise2(29029);
 
 /** Across-ridge sample offsets (m): fine at the crest, coarser down the faces. */
-const LATS = [0, 0.45, 0.9, 1.4, 2, 2.8, 3.6, 4.5, 5.5, 6.7, 8, 9.5, 11, 13, 15, 17.5, 20, 23, 26, 30, 34, 39, 45, 51, 57, RIDGE_STRIP_HALF];
+const LATS = [0, 0.45, 0.9, 1.4, 2, 2.8, 3.6, 4.5, 5.5, 6.7, 8, 9, 10, 11, 12, 13.2, 14.5, 16, 17.5, 19, 20.5, 22, 24, 26, 28, 30, 32, 34, 36.5, 39, 42, 45, 48, 51, 54, 57, RIDGE_STRIP_HALF];
 
 /**
  * The summit ridge from the Balcony up, drawn at about a metre's resolution so the
@@ -101,8 +101,11 @@ export function buildRidgeMesh(terrain: Terrain, route: Route, layout: RouteLayo
     }
   }
   const idx: number[] = [];
-  // Keep only triangles that lie on the ground: where cross-sections fold or bridge a hollow,
-  // a triangle can hang metres above the real surface, so leave a gap for the terrain instead.
+  // Where cross-sections fold over one another a triangle can hang above the real surface and
+  // show its underside, so those must lie on the ground or go. So must everything beside the
+  // trail, where people stand. Out on the faces a triangle may bridge a step in the rock: the
+  // surface is closed there, and dropping it is what would leave a hole to see through.
+  const facing = Math.sign((pos[3] - pos[0]) * (pos[cols * 3 + 2] - pos[2]) - (pos[5] - pos[2]) * (pos[cols * 3] - pos[0]));
   const onGround = (a: number, b: number, c: number) => {
     const cx = (pos[a * 3] + pos[b * 3] + pos[c * 3]) / 3;
     const cy = (pos[a * 3 + 1] + pos[b * 3 + 1] + pos[c * 3 + 1]) / 3;
@@ -110,7 +113,9 @@ export function buildRidgeMesh(terrain: Terrain, route: Route, layout: RouteLayo
     const dev = cy - terrain.heightAt(cx, cz);
     let edge = 0;
     for (const [u, v] of [[a, b], [b, c], [c, a]]) edge = Math.max(edge, Math.hypot(pos[u * 3] - pos[v * 3], pos[u * 3 + 2] - pos[v * 3 + 2]));
-    return dev < 0.6 && dev > -4 && edge < 12;
+    const turn = (pos[b * 3] - pos[a * 3]) * (pos[c * 3 + 2] - pos[a * 3 + 2]) - (pos[b * 3 + 2] - pos[a * 3 + 2]) * (pos[c * 3] - pos[a * 3]);
+    const bridge = turn * facing > 0 && terrain.routeDistance(cx, cz) > 5;
+    return dev < (bridge ? 3 : 0.6) && dev > -4 && edge < 12;
   };
   for (let r = 0; r < rows.length - 1; r++) {
     for (let j = 0; j < cols - 1; j++) {
